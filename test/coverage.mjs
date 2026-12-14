@@ -82,10 +82,13 @@ const schema = (name, fields) => ({
   description: '',
   parameters: { type: 'object', properties: Object.fromEntries(fields.map((field) => [field, { type: 'string' }])) },
 })
-const registry = (schemas) => ({ schemas: () => schemas })
+/** DSH 0.3 shape: a scope's entries come from its selected root registry. */
+const registry = (entries) => ({ getAll: () => entries, get: () => undefined })
+/** Older shape: schemas came straight from the tool registry. */
+const legacyRegistry = (schemas) => ({ schemas: () => schemas })
 /** DSH 0.2.2 shape: the transport belongs to the executor, not to the registry. */
 const executorRegistry = (schemas, ptcSessions = new Set()) => ({
-  ...registry(schemas),
+  schemas: () => schemas,
   get: () => undefined,
   selectExecutor: (scope) => ({
     describe: () => ({
@@ -146,13 +149,15 @@ const readConfig = async (routes) => {
   check('C7 a missing registry is unavailable', absent.available === false && absent.total === 0)
   const broken = scanCoverage(
     {
-      schemas: () => {
+      getAll: () => {
         throw new Error('boom')
       },
     },
     names,
   )
   check('C8 a throwing registry is not fatal', broken.available === false)
+  const legacy = scanCoverage(legacyRegistry([schema('bash', ['command'])]), names)
+  check('C8b the pre-0.3 schemas() registry still answers', legacy.available === true && legacy.covered.includes('bash'))
   const empty = scanCoverage(registry([]), names)
   check('C9 an empty registry is not an answer', empty.available === false && empty.total === 0)
   const partial = scanCoverage(registry([schema('shell_exec', ['command'])]), names)
@@ -293,7 +298,7 @@ const readConfig = async (routes) => {
     ['session-a', [schema('bash', ['command']), schema('shell_exec', ['command']), schema('write', ['file_path'])]],
   ])
   const tools = {
-    schemas: (scope) => (scope === undefined ? globals : (perAgent.get(scope.id) ?? [])),
+    getAll: (scope) => (scope === undefined ? globals : (perAgent.get(scope.id) ?? [])),
   }
   const report = scanCoverage(tools, names, [undefined, { id: 'session-a' }])
   check(
@@ -316,7 +321,7 @@ const readConfig = async (routes) => {
   )
 
   const flaky = {
-    schemas: (scope) => {
+    getAll: (scope) => {
       if (scope !== undefined) throw new Error('scope unavailable')
       return [schema('bash', ['command'])]
     },

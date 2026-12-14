@@ -14,7 +14,7 @@ dsh plugin add dsh-sudo-approve
 
 这条命令把包装进 DSH 的 profile（默认 `web`），装完重启 Host。重启后 `~/.dsh/logs/dsh-sudo-approve.log` 里会出现一行 `loaded`（带 `build` 与 `dialog` 字段），看到它才算真的加载上了。
 
-环境要求：Node ≥ 22.14，DSH ≥ 0.2.1-rc.3 且 < 0.3.0。浏览器输入方式在任何平台都能用；系统对话框方式需要本机图形会话，Linux 上还要有可信的 `zenity` 或 `kdialog`（Debian / Ubuntu：`apt install zenity`）。
+环境要求：Node ≥ 22.14，DSH ≥ 0.2.1-rc.3 且 < 0.4.0（已适配 0.3.0 系列）。浏览器输入方式在任何平台都能用；系统对话框方式需要本机图形会话，Linux 上还要有可信的 `zenity` 或 `kdialog`（Debian / Ubuntu：`apt install zenity`）。
 
 如果启动时找不到一个**可信**的 sudo（要求它自己和它上面的每一级目录都属于 root、且组/他人不可写），插件会保持**未启用**：不拦截任何命令，设置页不会显示那组开关，而是直接写明是哪一步没通过、该改哪一项。典型例子是 `/usr/bin` 被改成了 777——那样的目录里普通用户能替换掉 sudo 本身，插件不会把密码交给它。审计日志里对应一行 `inactive`。
 
@@ -33,7 +33,7 @@ dsh plugin add dsh-sudo-approve
 
 ## 行为规则
 
-- 只拦截主会话的 bash 调用。子智能体、后台任务（`run_in_background`）、以及在沙箱会话中运行的 sudo 会被直接拒绝并说明原因。
+- 只拦截主会话的 bash 调用。子智能体、后台任务（`run_in_background`）、在沙箱会话中运行的 sudo、以及被定向到非本机执行主机（Execution Host）的 sudo 调用会被直接拒绝并说明原因：密码校验与临时凭据只对宿主本机有效，插件不会把它用在看不到的目标机器上。
 - 判定方式是「命令里出现 `sudo` / `sudoedit` 这个词」，不看它写在哪个位置：`/usr/bin/sudo`、`exec sudo …`、`env sudo …`、`xargs sudo …`、`bash -c "sudo …"` 都会弹面板；行首是 `#` 的注释行不算。
 - 判定之前会先把 shell 的**续行**折叠掉（`\` + 换行在执行时本来就会被删除），所以 `su\` 换行 `do` 这种拆字写法同样会弹面板；面板里显示的也是折叠后的实际命令。
 - 宁可多确认一次也不漏放：只是**提到** sudo 的命令（例如 `grep sudo 日志`、`echo "sudo 用法"`）同样会弹一次面板。只有 `sudo -k`、`-K`、`-V`、`-h` 这种不需要认证的写法会直接放行。

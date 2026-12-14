@@ -45,7 +45,7 @@ import { errorText, isPlainObject } from './lib/util.js'
 /** Plugin identity used in route paths, log lines and dir prefixes. */
 const NAME = 'dsh-sudo-approve'
 /** Bumped whenever a change has to be confirmed as live in the running Host. */
-const BUILD = 27
+const BUILD = 28
 /** Fallback PATH when the Host process has none. */
 const FALLBACK_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 
@@ -158,8 +158,8 @@ export function apply(ctx, rawConfig) {
    *
    * A tool can be mounted inside an agent composition rather than globally, and
    * `bash` is exactly that on this Host: the global view alone never shows it,
-   * which is why the first attempts could not settle. The runtime reads
-   * `schemas(agent)` for the same reason when it lists an agent's tools.
+   * which is why the first attempts could not settle. DSH 0.3 lists an agent's
+   * callable entries through `getAll(agent)` (its selected root registry).
    */
   const coverageScopes = () => {
     const agents = ctx.get('agents')
@@ -169,10 +169,10 @@ export function apply(ctx, rawConfig) {
   /**
    * Program transports the scopes' selected executors present.
    *
-   * The registry cannot answer this on DSH 0.2.2: `run_code` is a reserved
-   * executor-owned transport and is excluded from both `tools.get()` and
-   * `tools.schemas()`. Asking each scope's executor keeps the answer scoped:
-   * a native Session must not be reported as having a PTC program channel.
+   * On DSH 0.3 the selected root registry answers `get('run_code', agent)`; on
+   * DSH 0.2.2 the transport was executor-owned and excluded from the registry.
+   * Asking each scope keeps the answer scoped: a native Session must not be
+   * reported as having a PTC program channel.
    */
   const coveragePrograms = (scopes) => {
     const programs = new Set()

@@ -117,10 +117,16 @@ const { digestOf } = await import(`${root}/lib/analysis.js`)
   check('E19 a same-id clone is not accepted as the root', isRootAgent(clone, { id: 'session-x' }) === false)
 }
 
-// --- E8-E11: the DSH 0.2.2 executor-owned transport ------------------------
+// --- E8-E11: how the PTC transport is recognised, old and new --------------
 {
+  // 0.3 exposes `run_code` as a root-registry entry, so tools.get() finds it.
+  const rootTools = (entries) => ({ get: (name) => entries.find((entry) => entry.name === name) })
+  const modernCtx = makeCtx({ tools: rootTools([{ name: 'run_code' }]) }).ctx
+  check('E8b DSH 0.3 root-registry run_code is recognised', programTransportsOf(modernCtx, { id: 'session-x' }).includes('run_code'))
+  const modernNativeCtx = makeCtx({ tools: rootTools([{ name: 'bash' }]) }).ctx
+  check('E9b DSH 0.3 native root is not mistaken for PTC', programTransportsOf(modernNativeCtx, { id: 'session-x' }).length === 0)
   // 0.2.2 forbids registering `run_code`; only the selected executor's
-  // describe() still names it. This is the shape the live Host has now.
+  // describe() still names it.
   let describedWith
   const executorTools = (schemas) => ({
     get: () => undefined,
@@ -139,7 +145,7 @@ const { digestOf } = await import(`${root}/lib/analysis.js`)
   const nativeCtx = makeCtx({ tools: executorTools([]) }).ctx
   check('E9 a native executor is not mistaken for PTC', programTransportsOf(nativeCtx, { id: 'session-x' }).length === 0)
   const legacyCtx = makeCtx({ ptc: true }).ctx
-  check('E10 the pre-0.2.2 tools.get path still works', programTransportsOf(legacyCtx, { id: 'session-x' }).includes('run_code'))
+  check('E10 the tools.get path still works', programTransportsOf(legacyCtx, { id: 'session-x' }).includes('run_code'))
   const brokenCtx = makeCtx({
     tools: {
       get: () => {
@@ -151,6 +157,70 @@ const { digestOf } = await import(`${root}/lib/analysis.js`)
     },
   }).ctx
   check('E11 an unreadable executor is treated as no program channel', programTransportsOf(brokenCtx, { id: 'session-x' }).length === 0)
+}
+
+// --- E20: DSH 0.3 can route a bash call to a non-local execution host ------
+{
+  const auditLines = []
+  const { ctx } = makeCtx()
+  const gate = createGate({
+    ctx,
+    config: () => ({ presenceWindowMs: 15_000, remember: 'never', allowRemoteDeployment: false, timeoutMs: 120_000, enabled: true, toolNames: new Set(['bash']) }),
+    audit: (event) => auditLines.push(event),
+    remembered: new Map(),
+    ptc: { nestedPlan: () => ({ waitMs: 1_000 }), budgetMs: () => undefined },
+    surfaceOf: () => ({ mode: 'browser', missing: [], maxLines: 60 }),
+    nativeDialog: {},
+  })
+  const exec = {
+    callId: 'c-host',
+    name: 'bash',
+    arguments: { command: 'sudo id -un' },
+    agent: { id: 'session-x', session: {} },
+    host: { id: 'ssh-remote' },
+  }
+  const verdict = await gate.check(exec)
+  check(
+    'E20 a non-local execution host is refused before any panel opens',
+    verdict?.kind === 'deny' && verdict.reason.includes('执行主机'),
+    JSON.stringify(verdict),
+  )
+  check('E21 the refusal is audited as exec-host', auditLines.some((line) => line.event === 'denied' && line.reason === 'exec-host'))
+}
+
+// --- E22: DSH 0.3 tool-call parent is { token, host } ----------------------
+{
+  const { createPtc } = await import(`${root}/lib/ptc.js`)
+  const realNow = Date.now
+  let now = realNow()
+  Date.now = () => now
+  const ptc = createPtc({
+    ctx: { get: (name) => (name === 'ptcRuntime' ? { timeout: { defaultMs: 60_000 } } : undefined) },
+    config: () => ({ timeoutMs: 120_000 }),
+  })
+  const token = Symbol('run-code-token')
+  ptc.startProgram(token)
+  const startedAt = now
+  now += 1_000
+  const modern = ptc.nestedPlan({ parent: { token, host: undefined } })
+  const legacy = ptc.nestedPlan({ parent: token })
+  const unknown = ptc.nestedPlan({ parent: { token: Symbol('other'), host: undefined } })
+  Date.now = realNow
+  check(
+    'E22 a modern { token } parent is matched to the running program',
+    modern.deadlineAt === startedAt + 50_000 && modern.waitMs === 49_000,
+    JSON.stringify({ deadlineAt: modern.deadlineAt - startedAt, waitMs: modern.waitMs }),
+  )
+  check(
+    'E23 the legacy bare-token parent still matches',
+    legacy.deadlineAt === startedAt + 50_000 && legacy.waitMs === 49_000,
+    JSON.stringify({ deadlineAt: legacy.deadlineAt - startedAt, waitMs: legacy.waitMs }),
+  )
+  check(
+    'E24 an unrelated parent token still starts a fresh budget',
+    unknown.deadlineAt === startedAt + 51_000 && unknown.waitMs === 50_000,
+    JSON.stringify({ deadlineAt: unknown.deadlineAt - startedAt, waitMs: unknown.waitMs }),
+  )
 }
 
 // --- F: the route table ----------------------------------------------------

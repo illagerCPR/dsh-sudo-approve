@@ -204,6 +204,17 @@ shim 用 `for arg do` 遍历**全部**参数去找「不需要密码的元数据
 
 **没有验证的部分**：本机（Ubuntu 26.04 / sudo-rs 0.2.13）的 `/var/run/faillock` 不存在，`faillock --user` 读不到 tally，所以 `locked` 分支只用假 sudo 与假探针验证过，**没有在真锁号的机器上跑通**。issue 报告的环境是 Arch + sudo 1.9.17p2 + `pam_faillock` 在 `system-auth` 里，那里的 tally 可读性未实测。`faillock` 二进制按 `lib/trusted` 的规则从固定路径解析（`/usr/sbin`、`/sbin`、`/usr/bin`、`/bin`），不走 `PATH`。
 
+## build 28：适配 DSH 0.3（根工具注册表与执行主机）
+
+DSH 0.3 删除了 `tools.schemas()` 与 `tools.selectExecutor()`，并把工具执行环境改名为执行主机（`exec.host`）。这些变化不改变审批模型，但有三处接口与一处新通道需要处理：
+
+- **覆盖自查**改读 `tools.getAll(scope)`（每个存活 Agent 选中根注册表的条目，并保留旧的 `schemas(scope)` 回退）。`run_code` 在 0.3 是 PTC 根注册表的条目，`tools.get('run_code', scope)` 能直接认出；0.2.2 的 `selectExecutor().describe()` 路径继续保留。
+- **PTC 预算**：`ToolExecution.parent` 从裸 token 变成了 `{ token, host }`，嵌套调用取 `parent.token` 与 `run_code` 程序的开始时间对账，旧的裸 token 也继续兼容。
+- **非本机执行主机**：0.3 的 bash 可被路由到远端执行主机。`exec.host` 非空时，插件在弹面板之前直接拒绝并记 `denied reason:"exec-host"`——本地密码校验与临时 shim 只对宿主本机有效，不能假装批准了远端 sudo。
+- 客户端运行在 React 19（从模块表取 React，不使用已移除 API），槽位注册与样式 token 不变；`engines.dsh` 放宽为 `>=0.2.1-rc.3 <0.4.0-0`。
+
+**没有验证的部分**：DSH 0.3 的 PTC 会话实机 sudo 验收仍依赖活的 PTC runtime 编排；覆盖自查在 PTC 根注册表下只能看到 `run_code` 条目，看不到程序绑定的完整清单（DSH 0.3 起 `ctx.tools` 不公开 PTC 绑定列表）。
+
 ## 当前残余风险（有意接受）
 
 1. **文本识别仍可被绕过**。用引号拼接（`s""udo`）、命令替换（`$(printf …)`）、把命令写进脚本文件再 `bash` 它、`source`/`eval` 之类完全不出现这个词的写法，插件拦不住。这台机器上 sudo 在无终端时无法索取密码，所以这类命令通常直接失败；但若时间戳缓存仍然有效、或同一条命令里已经有一行被批准的 sudo（同一进程树共享缓存与临时 `sudo`），它们就能成功。
