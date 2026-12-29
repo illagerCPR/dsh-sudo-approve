@@ -120,6 +120,7 @@ function makeCtx(options = {}) {
     if (name === 'connection') return connection
     if (name === 'systemPrompt') return systemPrompt
     if (name === 'webServer') return webServer
+    if (name === 'loader') return options.loader
     return undefined
   }
   const ctx = {
@@ -502,6 +503,65 @@ if (passwordRequired) {
   check('N45 only one dialog was shown', invocations().length === 1, String(invocations().length))
   check('N46 the lockout is audited as such', auditLines.some((line) => line.event === 'locked-out'), JSON.stringify(auditLines.map((line) => line.event)))
   unscripted('ok')
+}
+
+// --- N47–N50: native dialog and refusal strings follow locale in settings --
+{
+  let preference = 'zh-CN'
+  const localeEntry = {
+    options: { id: 'locale', name: '@deepseek-ai/dsh-client-locale' },
+    fiber: { effectiveConfig: { preference: { get: () => preference } } },
+  }
+  const loader = { entries: () => [localeEntry] }
+
+  scripted('cancel', 'text:太危险')
+  const zhRun = makeCtx({ loader })
+  mod.apply(zhRun.ctx, { passwordDialog: 'auto' })
+  const zhVerdict = await zhRun.handlers.get('tools/pre-execute')(callExec('sudo id -un'), () => 'dispatched')
+  const zhCalls = invocations()
+  check(
+    'N47 Chinese settings locale renders the system dialog in Chinese',
+    zhCalls[0]?.includes('--title=需要 sudo 授权') &&
+      zhCalls[0]?.includes('--ok-label=允许并执行') &&
+      zhCalls[0]?.includes('--cancel-label=拒绝') &&
+      zhCalls[0]?.includes('即将以 root 执行') &&
+      zhCalls[0]?.includes('核对码'),
+    zhCalls[0]?.split('\n')[0] ?? '',
+  )
+  check(
+    'N48 Chinese reason dialog and refusal reason use Chinese strings',
+    zhCalls[1]?.includes('--title=拒绝理由') &&
+      zhCalls[1]?.includes('--ok-label=提交理由') &&
+      zhCalls[1]?.includes('--cancel-label=跳过') &&
+      denyReason(zhVerdict) === 'sudo 审批：用户拒绝执行该 sudo 命令。拒绝理由：太危险',
+    denyReason(zhVerdict),
+  )
+
+  // Same plugin instance: only Settings → General → Language changes.
+  preference = 'en'
+  scripted('cancel')
+  const enVerdict = await zhRun.handlers.get('tools/pre-execute')(callExec('sudo id -un'), () => 'dispatched')
+  const afterCalls = invocations()
+  check(
+    'N49 switching locale.preference to en switches the next dialog without reload',
+    afterCalls.length === 2 &&
+      afterCalls[0]?.includes('--title=sudo approval required') &&
+      afterCalls[0]?.includes('--ok-label=Allow and run') &&
+      denyReason(enVerdict) === 'sudo approval: the user refused to run this sudo command.',
+    denyReason(enVerdict),
+  )
+
+  preference = 'zh'
+  process.env.SSH_TTY = '/dev/pts/9'
+  const zhForced = makeCtx({ loader })
+  mod.apply(zhForced.ctx, { passwordDialog: 'native' })
+  const zhMissing = await zhForced.handlers.get('tools/pre-execute')(callExec('sudo id -un'), () => 'dispatched')
+  check(
+    'N50 Chinese nativeUnavailable lists Chinese missing-signal text',
+    denyReason(zhMissing).includes('配置要求用系统对话框接收密码') && denyReason(zhMissing).includes('宿主是通过 SSH 启动的'),
+    denyReason(zhMissing).slice(0, 40),
+  )
+  delete process.env.SSH_TTY
 }
 
 for (const dispose of disposers) {

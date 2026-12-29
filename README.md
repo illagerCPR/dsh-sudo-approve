@@ -1,5 +1,7 @@
 # dsh-sudo-approve
 
+English | [中文](README.zh.md)
+
 Let agents in DSH execute `sudo` commands, but every time you must personally enter your password to confirm.
 
 ## What problem it solves
@@ -67,6 +69,7 @@ There are two ways to change it: edit the plugin entry in the DSH configuration 
 | `allowRemoteDeployment` | `false` | No (read-only display); whether to accept passwords in deployments accessible via non-loopback addresses |
 | `sudoPath` | empty | No; manually specify the absolute path of sudo (for when sudo is not in the default location). If the specified path fails the check, the plugin stays inactive and **does not** fall back to the default location. By default only binaries owned by root and not group/world-writable are accepted |
 | `passwordDialog` | `auto` | No (read-only display); `auto` uses the **system dialog** to collect the password when the host has a graphical session, is bound to loopback, and was not started via SSH, otherwise it falls back to the web panel; `native` forces the dialog (if the conditions are not met, it rejects execution and states which condition is missing); `browser` forces web input |
+| `locale` | `auto` | No (read-only display); `auto` follows **Settings → General → Language** (`locale.preference`) for the native system dialog, refusal messages, truncation notice, and the injected sudo prompt; pin to `zh` or `en` to force a language |
 
 **Security-related switches can only be changed in the file**: the settings page can only change "Panel timeout" and "Page presence window". If `enabled`, `remember`, `credential`, `allowRemoteDeployment`, and `passwordDialog` could also be changed on the web page, any script running in the page (including third-party plugin frontends) could reshape the gate to its liking with one click, so they are fixed in the configuration.
 
@@ -83,6 +86,20 @@ There is also a read-only row, "Tools under approval": it lists tools in the hos
 If the host has any sessions in PTC mode, one more row, "PTC program channel", appears below this row: programs written by the model can themselves start processes, and these calls do not go through the approval panel and leave no audit records. Use this to decide whether to run sudo in such sessions.
 
 Changes take effect immediately for **newly initiated** requests; requests already waiting are still handled according to the settings they started with.
+
+## Localization
+
+Both **English** and **Simplified Chinese** strings are kept side by side in the source and resources — neither language replaces or deletes the other.
+
+- **How the language is chosen**: by the locale selected in **Settings → General → Language** (`locale.preference` on the Host, `ctx.locale` in the browser). `en` and `zh` dictionaries are shipped in full; other locales follow their language-prefix and DSH fallback chain down to English (for example `zh-CN` → `zh`, `en-GB` → `en`, `ja` → `en`). Before an explicit preference is saved, the browser's active locale is used for the web UI and reported to the Host.
+- **What is localized**:
+  - The web approval panel, cross-session dock notice, section label, and plugin settings page (`client.js`, through `ctx.locale` with `zh` and `en` dictionaries). Switching the language in Settings updates the rendered page live without a reload.
+  - Plugin Manager / Settings title and description (`locale/en.json`, `locale/zh.json`).
+  - The bundle detail document (`meta.detail` points to `README.md` in `locale/en.json` and to `README.zh.md` in `locale/zh.json`).
+  - The host **system dialog**: window title, body text, continuation hint, check-code and digest lines, OK/Reject labels, wrong/empty password notices, lockout reason, and the follow-up rejection-reason window (`lib/native-dialog.js`).
+  - The refusal reasons returned to the agent and internal denial texts (`lib/messages.js`), the extra truncation line (`lib/analysis.js`), HTTP route fallback error messages (`lib/routes.js`), and the `sudo` availability paragraph injected into the model's runtime context (`lib/prompt.js`).
+- **Optional override**: set `locale: zh` or `locale: en` in the plugin entry's `config` (`cordis.patch.yml`) to pin Host-produced strings to one language. Leave it `auto` (the default) to follow Settings → General → Language. The settings page shows a read-only **Language** row with the active language.
+- **Separate documents**: English [README.md](./README.md) / [SECURITY.md](./SECURITY.md) and Chinese [README.zh.md](./README.zh.md) / [SECURITY.zh.md](./SECURITY.zh.md) are maintained as separate files rather than mixed into one page.
 
 ## Security boundaries
 

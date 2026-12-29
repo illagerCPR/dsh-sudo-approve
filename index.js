@@ -32,7 +32,8 @@ import { createSettings } from './lib/config.js'
 import { scanCoverage } from './lib/coverage.js'
 import { createGate } from './lib/gate.js'
 import { createLockoutProbe } from './lib/lockout.js'
-import { MESSAGES } from './lib/messages.js'
+import { createLocaleResolver } from './lib/locale.js'
+import { createLocalizedMessages } from './lib/messages.js'
 import { createNativeDialog, NATIVE_MAX_LINES, sampleDialogFacts } from './lib/native-dialog.js'
 import { createPtc } from './lib/ptc.js'
 import { installPrompt } from './lib/prompt.js'
@@ -45,7 +46,7 @@ import { errorText, isPlainObject } from './lib/util.js'
 /** Plugin identity used in route paths, log lines and dir prefixes. */
 const NAME = 'dsh-sudo-approve'
 /** Bumped whenever a change has to be confirmed as live in the running Host. */
-const BUILD = 28
+const BUILD = 29
 /** Fallback PATH when the Host process has none. */
 const FALLBACK_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 
@@ -73,8 +74,18 @@ export function apply(ctx, rawConfig) {
   const auditLog = join(home, 'logs', `${NAME}.log`)
   const audit = createAudit(auditLog)
 
-  const settings = createSettings({ installConfig, storePath, build: BUILD, auditLog, sudoOf: () => realSudo?.path })
+  const settings = createSettings({
+    installConfig,
+    storePath,
+    build: BUILD,
+    auditLog,
+    sudoOf: () => realSudo?.path,
+    activeLocale: () => localeResolver.locale(),
+  })
   const config = () => settings.get()
+  const localeResolver = createLocaleResolver({ ctx, config })
+  const localeOf = () => localeResolver.locale()
+  const messages = createLocalizedMessages(localeOf)
 
   // The trusted binary is resolved from the effective config, so a `sudoPath`
   // saved in the store is honoured the same way an install-time one is.
@@ -103,6 +114,7 @@ export function apply(ctx, rawConfig) {
       value: () => ({
         build: BUILD,
         active: false,
+        locale: localeOf(),
         reason: 'sudo-not-trusted',
         sudo: {
           path: diagnosis.path,
@@ -206,6 +218,7 @@ export function apply(ctx, rawConfig) {
   audit({
     event: 'loaded',
     build: BUILD,
+    locale: localeOf(),
     remember: config().remember,
     credential: config().credential,
     timeoutMs: config().timeoutMs,
@@ -269,15 +282,16 @@ export function apply(ctx, rawConfig) {
     audit,
     shim,
     lockout: createLockoutProbe(),
+    messages,
   })
 
-  const ptc = createPtc({ ctx, config })
+  const ptc = createPtc({ ctx, config, messages })
 
-  const nativeDialog = createNativeDialog({ audit, authenticate: sudoAuth.authenticate })
+  const nativeDialog = createNativeDialog({ audit, authenticate: sudoAuth.authenticate, locale: localeOf })
 
-  const gate = createGate({ ctx, config, audit, remembered, ptc, surfaceOf, nativeDialog })
+  const gate = createGate({ ctx, config, audit, remembered, ptc, surfaceOf, nativeDialog, messages, locale: localeOf })
 
-  installPrompt({ ctx, name: NAME, config, ptc, surfaceOf })
+  installPrompt({ ctx, name: NAME, config, ptc, surfaceOf, locale: localeOf })
   installRoutes({
     ctx,
     name: NAME,
@@ -289,6 +303,8 @@ export function apply(ctx, rawConfig) {
     authenticate: sudoAuth.authenticate,
     surfaceOf,
     coverageOf,
+    messages,
+    noteClientLocale: (tag) => localeResolver.noteClientLocale(tag),
   })
 
   ctx.on('tools/pre-execute', async (exec, next) => {
@@ -297,7 +313,7 @@ export function apply(ctx, rawConfig) {
       verdict = await gate.check(exec)
     } catch (error) {
       audit({ event: 'gate-error', message: errorText(error) })
-      return { kind: 'deny', reason: MESSAGES.internal(errorText(error)) }
+      return { kind: 'deny', reason: messages.internal(errorText(error)) }
     }
     if (verdict !== undefined) return verdict
     return next()

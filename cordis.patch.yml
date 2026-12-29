@@ -9,3 +9,5 @@
         timeoutMs: 120000
         presenceWindowMs: 15000
         allowRemoteDeployment: false
+        # auto: follow Settings → General → Language; or pin to zh / en
+        locale: auto

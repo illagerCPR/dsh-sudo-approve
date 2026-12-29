@@ -1,5 +1,7 @@
 # Security notes
 
+English | [中文](SECURITY.zh.md)
+
 This document records the threat model of `dsh-sudo-approve`, the issues that have been fixed, and the residual risks that still exist. Its goal is to let users judge "what this gate can stop and what it cannot stop", rather than claiming that it is a permission boundary.
 
 ## Threat model
