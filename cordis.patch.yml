@@ -4,7 +4,7 @@
       config:
         enabled: true
         remember: never
-        # auto：能借用 sudo 时间戳缓存时就借，否则本次执行准备临时凭据
+        # auto: borrow the sudo timestamp cache when possible; otherwise prepare temporary credentials for this run
         credential: auto
         timeoutMs: 120000
         presenceWindowMs: 15000

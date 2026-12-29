@@ -24,94 +24,6 @@ window.__ModuleLoader__.load({
     const CONFIG_ENDPOINT = 'api/sudo-approve/config'
     const POLL_MS = 1500
 
-    const zh = {
-      title: '需要 sudo 授权',
-      subtitle: '确认后会用该密码执行下面的命令；密码只提交给 Host，不会进入对话上下文或会话记录。',
-      password: '输入登录密码',
-      approve: '允许并执行',
-      reject: '拒绝',
-      reasonPlaceholder: '拒绝理由（可选，会转告智能体）',
-      confirmReject: '确认拒绝',
-      cancel: '取消',
-      working: '处理中…',
-      remembered: '已记住本次会话的密码：这次不用再输入，点「允许并执行」即以它放行。记住期间，任何能在本页面执行脚本的东西都可以在你不动手的情况下批准。',
-      invalidPassword: '密码不正确，请重试。',
-      lockedOut: '账户已被 pam_faillock 锁定，密码本身没有错。请先在终端运行 faillock --reset 解锁，再点「允许并执行」。',
-      passwordRequired: '请输入密码。',
-      stale: '该请求已失效。',
-      noInteraction: '这次批准没有被识别为页面上的真实操作，请重新点击一次。',
-      failed: '提交失败，请重试。',
-      remainingHint: '剩余时间',
-      queueHint: '另有 {count} 笔排队',
-      otherSession: '其他会话有 {count} 笔 sudo 待确认',
-      jump: '切过去',
-      collapse: '折叠',
-      expand: '展开',
-      settingsLabel: 'sudo 授权',
-      settingsTitle: 'sudo 授权确认',
-      settingsDesc: '智能体执行 sudo 时在聊天框弹出确认面板。这里的设置保存后立即生效，只影响之后发起的请求。',
-      settingsEnabled: '启用拦截',
-      settingsEnabledHint: '关闭后不再拦截 sudo 调用：插件仍然加载，但直接放行。',
-      settingsRemember: '授权粒度',
-      settingsRememberHint: '每次输入密码更安全。“本会话记住”之后批准不再需要密码，等于关掉密码这一环；密码只存在 Host 内存，会话结束或进程退出即清除。系统对话框模式下这条设置不生效，每次都会弹框要密码。',
-      settingsDialog: '密码输入方式',
-      settingsDialogHint: '由配置文件决定，本页只读。auto 在有图形会话且绑定回环时用宿主系统对话框，否则退回本页。',
-      dialogAuto: '自动',
-      dialogNative: '系统对话框',
-      dialogBrowser: '本页输入',
-      dialogLabelNative: '系统对话框（宿主屏幕）',
-      dialogLabelBrowser: '本页面板',
-      dialogUnavailable: '（当前不可用）',
-      dialogMissing: '未满足条件：',
-      missingRemote: '部署接受非回环连接',
-      missingBind: '没有绑定回环地址',
-      missingSsh: '宿主由 SSH 启动',
-      missingDisplay: '没有图形会话',
-      missingPlatform: '平台不支持',
-      missingBinary: '缺少可信的 zenity / kdialog',
-      nativeSubtitle: '这条命令需要 root。请在宿主屏幕上的系统对话框里确认命令并输入登录密码。',
-      nativeWaiting: '本页不参与这次批准：请在宿主屏幕上的系统对话框里确认或拒绝。这里只是让你看到排队中的命令。',
-      checkCode: '核对码',
-      checkCodeHintNative: '系统对话框里会显示同一个核对码；对不上就别输密码。',
-      checkCodeHintBrowser: '本页模式下宿主不会弹系统对话框：有系统窗口向你要密码时，它不是本插件。',
-      rememberNever: '每次输入密码',
-      rememberSession: '本会话记住',
-      settingsTimeout: '面板超时',
-      settingsTimeoutHint: '超过该秒数没有确认就拒绝执行。',
-      settingsPresence: '页面在线窗口',
-      settingsPresenceHint: '超过该秒数没有浏览器页面轮询，就认为页面已断开并直接拒绝。',
-      settingsRemote: '允许远程部署接收密码',
-      settingsRemoteHint: '开启后，通过非回环地址连接的浏览器也能提交密码；明文网络路径上有风险。',
-      settingsCoverage: '审批覆盖的工具',
-      settingsCoverageHint: '审批只拦截 bash。宿主里若还有其他能执行命令的工具，它们不会被拦下，这里会把它们点名列出；PTC 模式的程序通道另起一行。',
-      coverageAll: '仅 bash（清单共 {n} 个工具，未发现其他能执行命令的）',
-      coverageWithPrograms: '仅 bash（清单共 {n} 个工具）；另有 PTC 程序通道',
-      coverageUnknown: '—（工具清单还没就绪）',
-      settingsPrograms: 'PTC 程序通道',
-      settingsProgramsHint: 'PTC 模式下，模型写的程序本身就能起进程（例如导入子进程模块），这些调用不经过审批面板，也不会留审计记录。会话是 danger-full-access 时，程序可能借此执行 sudo。',
-      programsRunCode: 'run_code：可直接起进程',
-      settingsReset: '恢复超时与在线窗口',
-      settingsResetDone: '已恢复超时与在线窗口；安全开关（启用、授权粒度、凭据方式）不受影响',
-      settingsSaved: '已保存',
-      settingsSaving: '保存中…',
-      settingsSaveFailed: '保存失败，请重试。',
-      settingsLoadFailed: '读取配置失败，请刷新页面重试。',
-      settingsFileOnly: '只读：请在配置文件里修改',
-      unitSeconds: '秒',
-      inactiveTitle: '未启用：sudo 二进制不可信',
-      inactiveDesc: '插件没有装上拦截，这页的设置不会生效，智能体执行 sudo 时也不会弹出确认。',
-      inactiveWhere: '检查的是 {path}',
-      inactiveReasonWritable: '该文件可被组或他人改写（权限 {mode}）',
-      inactiveReasonDir: '所在目录可被非 root 改写（{mode}）',
-      inactiveReasonNotRoot: '属主不是 root（uid {uid}）',
-      inactiveReasonNotExec: '没有可执行权限',
-      inactiveReasonNotFile: '不是普通文件',
-      inactiveReasonMissing: '找不到该文件',
-      inactiveReasonRelative: '不是绝对路径',
-      inactiveFix: '把上面这一项改回 root 所有、且不含组/他人写权限，然后重启 dsh web，再回到这一页。',
-      inactiveAudit: '审计日志：',
-    }
-
     const en = {
       title: 'sudo approval required',
       subtitle: 'Approving runs the commands below with this password. It is sent to the Host only and never enters the conversation or the session log.',
@@ -199,6 +111,9 @@ window.__ModuleLoader__.load({
       inactiveFix: 'Put that back to root ownership without group/world write, restart dsh web, then return to this page.',
       inactiveAudit: 'Audit log: ',
     }
+
+    // This fork ships English UI for every locale.
+    const zh = en
 
     const CSS = `
 .dsa-seat{box-sizing:border-box;display:flex;flex-direction:column;align-items:center;width:100%;padding:8px var(--dsh-composer-side-clearance,16px) 12px}
@@ -728,7 +643,7 @@ window.__ModuleLoader__.load({
 
       // Why a Host without a trusted sudo says so instead of showing the form:
       // the rows below would present a gate that intercepts nothing as if it
-      // were on (the 1.0.2 report: "启用拦截 ✓" over a plugin that never loaded).
+      // were on (the 1.0.2 report: "Intercept sudo ✓" over a plugin that never loaded).
       // An inactive Host answers `/config` with `active: false`.
       if (snapshot !== undefined && snapshot.active === false) {
         const sudo = snapshot.sudo || {}
@@ -860,7 +775,7 @@ window.__ModuleLoader__.load({
       const dialogHint =
         t('settingsDialogHint') +
         (Array.isArray(dialogInfo.missing) && dialogInfo.missing.length > 0
-          ? ` ${t('dialogMissing')}${dialogInfo.missing.map(missingLabel).join('、')}`
+          ? ` ${t('dialogMissing')}${dialogInfo.missing.map(missingLabel).join(', ')}`
           : '')
 
       // Same guard as the dialog row: the first render has no snapshot yet, and
@@ -881,7 +796,7 @@ window.__ModuleLoader__.load({
                 '{n}',
                 String(coverageInfo.total ?? 0),
               )
-            : uncoveredNames.join('、')
+            : uncoveredNames.join(', ')
 
       const rememberRow = readonlyRow(
         'remember',

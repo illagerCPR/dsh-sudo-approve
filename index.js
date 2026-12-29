@@ -84,8 +84,8 @@ export function apply(ctx, rawConfig) {
   if (realSudo === undefined) {
     // Nothing below this point can run, so the Host has to say so *where the
     // page looks*. The audit line alone was not enough: the settings page
-    // rendered a normal form — "启用拦截 ✓" included — for a gate that never
-    // intercepted anything, and only a small "读取配置失败" at the bottom hinted
+    // rendered a normal form — "Intercept sudo ✓" included — for a gate that never
+    // intercepted anything, and only a small "Could not read the settings" at the bottom hinted
     // otherwise. The answer carries the failed check and its path, never a
     // command or a secret.
     const diagnosis = diagnoseTrust(config().sudoPath, SUDO_CANDIDATES)

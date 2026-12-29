@@ -79,7 +79,7 @@ const auditLines = () => readFileSync(join(home, 'logs', 'dsh-sudo-approve.log')
   const sixtyThree = Array.from({ length: 62 }, (_, i) => (i === 61 ? 'sudo id' : `echo line-${i}`)).join('\n')
   const longLines = `echo line-0\n${sixtyThree}`
   const truncated = await pre(ex(longLines), next)
-  check('A5 63-line command still refused', truncated?.kind === 'deny' && /超出面板/.test(truncated.reason), JSON.stringify(truncated?.kind))
+  check('A5 63-line command still refused', truncated?.kind === 'deny' && /exceeds what the panel/.test(truncated.reason), JSON.stringify(truncated?.kind))
 
   const longLine = `sudo id # ${'x'.repeat(500)}`
   const wide = await pre(ex(longLine), next)

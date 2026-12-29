@@ -1,259 +1,259 @@
-# 安全说明
+# Security notes
 
-本文件记录 `dsh-sudo-approve` 的威胁模型、已修复的问题与当前仍然存在的残余风险。目标是让使用者能判断「这道门能挡住什么、挡不住什么」，而不是宣称它是权限边界。
+This document records the threat model of `dsh-sudo-approve`, the issues that have been fixed, and the residual risks that still exist. Its goal is to let users judge "what this gate can stop and what it cannot stop", rather than claiming that it is a permission boundary.
 
-## 威胁模型
+## Threat model
 
-- **攻击者**：被提示注入的模型、其他会话/子智能体/后台作业、以你的用户身份运行的任何进程、以及能在 DSH 页面里执行脚本的东西（第三方插件的前端、浏览器扩展、同源脚本）。
-- **不在防护范围**：已经拿到你登录密码的人、能以 root 运行的进程、其他系统用户。
+- **Attackers**: a prompt-injected model, other sessions/subagents/background jobs, any process running as your user, and anything that can execute scripts in the DSH page (third-party plugin front ends, browser extensions, same-origin scripts).
+- **Out of scope**: anyone who already has your login password, processes that can run as root, and other system users.
 
-**关键前提：页面与模型同权。** DSH 给 `/api` 路由的会话 cookie 由一个签名密钥签署，该密钥保存在 `~/.dsh/.credentials.yaml`（仅本人可读写）——与智能体的 bash 是同一个用户，因此模型读得到它，也就能签出合法 cookie 直接调用本插件的路由。所以「页面」不是对模型设防的边界：这道门真正剩下的凭据只有**你的密码**，以及你亲手点的那一下。
+**Key premise: the page and the model have the same privileges.** The session cookie that DSH issues for `/api` routes is signed by a signing key stored in `~/.dsh/.credentials.yaml` (readable and writable only by you) - the same user as the agent's bash, so the model can read it and can therefore sign valid cookies to call this plugin's routes directly. The "page" is thus not a boundary that defends against the model: the only credentials actually left for this gate are **your password** and the click you make yourself.
 
-## 设计上的三条不变量
+## Three design invariants
 
-1. 用户看到的 = bash 实际会解析的那条命令（续行已折叠）；
-2. 一次批准只对**那一条命令**生效，不外溢到别的会话或进程；
-3. 任何不确定的情况一律拒绝，绝不静默放行。
+1. What the user sees = the exact command that bash will actually parse (continuation lines already folded);
+2. One approval applies only to **that single command** and does not spill over to other sessions or processes;
+3. Any uncertain situation is always denied; nothing is ever silently allowed.
 
-第 1 条只覆盖命令文本本身：命令可以 `source` 某个文件、`eval "$(cat …)"`、把脚本喂给 `bash`、或经 `xargs`/`find -exec` 调起别处的代码，那些内容不会出现在面板里。你批准的是「这段文本」，不是它的全部传递效果。
+Invariant 1 covers only the command text itself: a command can `source` a file, use `eval "$(cat …)"`, feed a script to `bash`, or invoke code elsewhere via `xargs`/`find -exec`, and none of that content appears in the panel. What you approve is "this text", not all of its transitive effects.
 
-## 已修复
+## Fixed
 
-build 12：
+build 12:
 
-| 问题 | 原状 | 现在 |
+| Issue | Previously | Now |
 | --- | --- | --- |
-| 凭据外溢 | 插件把临时 `sudo` 加到**宿主进程全局** `PATH`，命令执行期间所有会话、子智能体、后台作业都能继承它 | 临时凭据只注入**该次 spawn** 的环境（包装 `shell.resolve` 生成的 spec），进程全局环境不再被改写；若宿主拒绝被包装，则降级为旧的全局方式并在审计里记 `shim-global` |
-| 所见非所执行 | 面板只显示前 60 行/每行 400 字符，截断部分照样执行 | 超长命令**直接拒绝**，并提示模型拆分 |
-| 安全开关可被页面改写 | 任意带 cookie 的页面脚本都能 POST `enabled:false` 静默关掉审批 | `enabled`/`remember`/`credential`/`allowRemoteDeployment`/`sudoPath` 改为**文件专属**；网页只能改超时与在线窗口 |
-| 后台标签页也算「有人看着」 | 只要页面在轮询就认为有人在场 | 页面必须上报自己**在前台** |
-| 批准与调用可能错配 | `armed` 只按 `callId` 索引，跨会话可能碰撞 | 键为 `会话:调用`，并比对命令摘要，不一致直接拒绝 |
-| sudo 路径可劫持 | 按 `PATH` 搜索 `sudo`，密码会交给第一个命中者 | 只接受 root 所有、且非组/他人可写的二进制（按 `realpath` 后的真实文件判断） |
-| 崩溃遗留明文 | 宿主被强杀后临时目录里的密码文件留在原地 | 启动时清理超过一分钟的历史残留目录 |
+| Credential spillover | The plugin added a temporary `sudo` to the **host process's global** `PATH`, so all sessions, subagents, and background jobs could inherit it while the command ran | The temporary credential is injected only into **that spawn's** environment (wrapping the spec produced by `shell.resolve`); the process-global environment is no longer modified. If the host refuses wrapping, it falls back to the old global approach and records `shim-global` in the audit log |
+| What you see is not what runs | The panel displayed only the first 60 lines / 400 characters per line, while the truncated part still ran | Overlong commands are **denied outright**, and the model is told to split them |
+| Security switches could be changed from the page | Any page script with the cookie could POST `enabled:false` and silently turn off approvals | `enabled`/`remember`/`credential`/`allowRemoteDeployment`/`sudoPath` are now **file-only**; the web UI can change only the timeouts and the presence window |
+| Background tabs counted as "someone watching" | Any polling page was treated as presence | The page must report that it is **in the foreground** |
+| Approval and call could be mismatched | `armed` was indexed only by `callId`, which could collide across sessions | The key is now `session:call`, and the command digest is compared; any mismatch is denied outright |
+| The sudo path could be hijacked | `sudo` was found by searching `PATH`, so the password went to the first match | Only binaries owned by root and not group/world-writable are accepted (judged on the real file after `realpath`) |
+| Plaintext left behind by a crash | If the host was force-killed, password files remained in the temporary directory | Stale residue directories older than one minute are cleaned up at startup |
 
-build 13：
+build 13:
 
-| 问题 | 原状 | 现在 |
+| Issue | Previously | Now |
 | --- | --- | --- |
-| 批准可以自己证明自己 | `/respond` 先把本次请求的 `interaction=1` 记进「最近手势」，再判断「最近有没有手势」——判据恒真，那行检查从未生效 | 手势在请求到达时**先取快照**再记录；批准不能再提供自己的证据（客户端在批准前单独上报一次手势，顺序由服务端强制） |
-| 「恢复默认」可回滚安全开关 | 重置会删掉整个存储文件，把 `enabled`/`credential`/`remember` 打回安装期默认值 | 重置只清页面可改的两个计时项；安全键原样保留，保留清单写进审计 |
-| 批准后残留时间戳缓存 | 只有 `timestamp` 交付路径会清缓存，askpass 路径不清——一次批准留下的缓存可能被后来的 sudo 复用 | 两条交付路径都在命令结束时 `sudo -k` |
-| 续行可拆掉 sudo 字样 | `su\` + 换行 + `do` 在执行前就被拼成 `sudo`，而原文里没有这个词 | 扫描与面板都基于**折叠续行后**的文本 |
+| An approval could prove itself | `/respond` first recorded `interaction=1` for the current request as the "latest gesture", then checked whether there had been a "recent gesture" - the predicate was always true, so that check never took effect | A gesture is **snapshotted first** when the request arrives, then recorded; an approval can no longer supply its own evidence (the client reports a gesture separately before approving, and the server enforces the order) |
+| "Restore defaults" could roll back security switches | Reset deleted the entire storage file, reverting `enabled`/`credential`/`remember` to their install-time defaults | Reset clears only the two timing items the page can change; the security keys are preserved as-is, and the preserved key list is written to the audit log |
+| Timestamp cache left behind after approval | Only the `timestamp` delivery path cleared the cache; the askpass path did not - the cache left by one approval could be reused by a later sudo | Both delivery paths run `sudo -k` when the command finishes |
+| Continuation lines could break up the word sudo | `su\` + newline + `do` was joined into `sudo` before execution even though the original text did not contain that word | Scanning and the panel both use the **continuation-folded** text |
 
-build 14：
+build 14:
 
-| 问题 | 原状 | 现在 |
+| Issue | Previously | Now |
 | --- | --- | --- |
-| 放行时可能读不到命令 | `tools/execute` 在拿不到命令文本时跳过摘要比对，凭调用 id 直接执行 | 读不到命令文本即视为不匹配，拒绝并记 `armed-mismatch reason:no-command` |
-| 页面可以延长自己的在线窗口 | `presenceWindowMs` 页面可设到 300 秒，等于让「有人看着」的判断持续到标签页关掉之后 | 网页只能设 2–30 秒；更宽的窗口只能写配置文件 |
-| 密码框被当成登录表单 | `autocomplete="current-password"` 会让浏览器与密码管理器把系统登录密码当成站点凭据保存或自动填充 | 改为 `autocomplete="off"`（尽力而为；残余风险 7 仍然成立） |
+| The command might be unreadable at release time | `tools/execute` skipped the digest comparison when it could not get the command text and executed directly by call id | If the command text cannot be read, that counts as a mismatch: the request is denied and `armed-mismatch reason:no-command` is recorded |
+| The page could extend its own presence window | The page could set `presenceWindowMs` to 300 seconds, effectively keeping the "someone watching" judgment alive after the tab was closed | The web UI can set only 2-30 seconds; wider windows can be set only in the config file |
+| The password field was treated as a login form | `autocomplete="current-password"` made browsers and password managers save or autofill the system login password as site credentials | Changed to `autocomplete="off"` (best effort; residual risk 7 still applies) |
 
-## build 16：密码搬出了浏览器（P3 已实现）
+## build 16: the password moved out of the browser (P3 implemented)
 
-新增 `passwordDialog: auto | native | browser`（只认配置文件）。`native` 模式下整个审批在宿主桌面的系统对话框里完成：命令、密码框、确定/取消都在弹窗内，网页只显示排队中的命令，而对该请求的 `/respond` 一律返回 409。于是「模型签个 cookie 自己批准」这条路在 native 模式下不存在——模型最多能让一个对话框弹出来，它按不下去。
+A new `passwordDialog: auto | native | browser` option was added (config file only). In `native` mode, the entire approval happens in a system dialog on the host desktop: the command, password field, and OK/Cancel are all in the popup, the web page shows only the queued command, and `/respond` for that request always returns 409. The path of "the model signs a cookie and approves by itself" therefore does not exist in native mode - at most the model can make a dialog pop up, but it cannot click the button.
 
-- 资格在启动时按四条信号采样：无远程 authority 信任、仅回环绑定、非 SSH 启动（`SSH_CONNECTION`/`SSH_TTY` 皆空）、有可服务的显示会话（Linux 上还要求系统位置里有可信的 `zenity` 或 `kdialog`；这条在 build 17 修紧了，见下一节）。任何一条含糊都算不合格。
-- `auto`：够条件就用对话框，否则退回网页；`browser`：永远网页。
-- `native`：条件不满足时**拒绝执行并说明缺哪条信号**，不静默降级到网页。
-- 系统对话框没有滚动条、也不会自动换行（build 23 起由宿主按显示宽度折行，见下文），所以 native 模式的行数上限是 **24**（网页仍是 60），超了直接拒绝——宁可拒绝，也不让你批准一屏放不下的命令。
-- native 模式下 `remember: session` 不生效：每次都在对话框里输密码。这个模式的意义就是「屏幕前有个人」。
-- 密码输错会重开对话框（每次显示重试提示，最多 3 次），与网页面板的原地重试保持一致；请求被取消、超时或中止时，对话框一并关掉，不会留下一个还能返回密码的窗口。
+- Eligibility is sampled at startup from four signals: no remote authority trust, loopback-only binding, not started over SSH (`SSH_CONNECTION`/`SSH_TTY` both empty), and an available display session (on Linux this also requires a trusted `zenity` or `kdialog` in a system location; this condition was tightened in build 17, see the next section). Any ambiguity on any one of them means ineligible.
+- `auto`: use the dialog when eligible, otherwise fall back to the web page; `browser`: always use the web page.
+- `native`: when the conditions are not met, **deny execution and state which signal is missing**; do not silently fall back to the web page.
+- The system dialog has no scrollbar and does not wrap automatically (since build 23 the host wraps by display width, see below), so native mode's line limit is **24** (the web page remains 60); anything longer is denied outright - better to deny than to let you approve a command that does not fit on one screen.
+- In native mode `remember: session` has no effect: the password is entered in the dialog every time. The whole point of this mode is that "there is a person in front of the screen".
+- A wrong password reopens the dialog (with a retry notice each time, up to 3 attempts), consistent with the web panel's in-place retry; if the request is canceled, times out, or aborts, the dialog is closed as well, so no window is left behind that can still return a password.
 
-仍未消除的：脚本文件 / `eval` / `source` 这类看不见内容的写法（与模式无关）；以及「能让对话框弹出来」本身——模型可以反复触发弹窗，烦人但不提权。
+Still not eliminated: script files / `eval` / `source` and similar constructs whose content is invisible (regardless of mode); and the ability to "make a dialog pop up" itself - the model can trigger dialogs repeatedly, which is annoying but does not escalate privileges.
 
-## build 17：密码交给谁，先查它可不可信（审计 P0-1 / P1-1）
+## build 17: check whether the password recipient is trustworthy first (audit P0-1 / P1-1)
 
-build 16 把密码搬到了系统对话框，却仍用 `PATH` 去找那个对话框程序：遍历 `PATH`、只要求 `X_OK`。而宿主 `PATH` 的首位是 `~/.local/bin`——**模型自己就能写的目录**。于是只需在那里放一个叫 `zenity` 的脚本，下一次审批时它就会顶替真身、把用户输入原样收走：不用提权、不用绕过任何判定，拿到的是真密码。
+Build 16 moved the password into a system dialog but still looked up the dialog program through `PATH`: it walked `PATH` and required only `X_OK`. The host's `PATH` starts with `~/.local/bin` - **a directory the model itself can write**. Placing a script named `zenity` there was enough for it to take the real program's place at the next approval and capture the user's input verbatim: no privilege escalation, no check to bypass, and the password obtained is the real one.
 
-- 二进制改在固定位置找：`/usr/bin`、`/usr/local/bin` 下的 `zenity`、`kdialog`。`realpath` 之后要求属主为 root、非组/他人可写、有可执行位，**并且从 `/` 到它的每一级目录也要同时满足属主 root、非组/他人可写**——只查文件本身的话，一个可写目录里的同名文件仍可替换它。
-- `sudo` 与 `sudoedit` 用同一套判定（`lib/trusted.js`）：它们拿到的是同一个密码，标准不该有两套。
-- 找不到可信对话框时行为不变：`auto` 退回网页，强制 `native` 拒绝并说明缺哪一条。
-- `zenity` 的文本标签默认走 `gtk_label_set_markup`（二进制里可见该调用，`--no-markup` 就是它的开关），所以命令里带 `<span foreground="#ffffff">` 就能把自己画得与背景同色——看着像空行，实际整条都会执行。现在传 `--no-markup`，命令按字面显示；`kdialog` 没有这个开关，文本改为 XML 转义后再传。
+- Binaries are now searched in fixed locations: `zenity` and `kdialog` under `/usr/bin` and `/usr/local/bin`. After `realpath`, it must be owned by root, not group/world-writable, and executable, **and every directory from `/` down to it must also be owned by root and not group/world-writable** - checking only the file itself would still let a same-named file in a writable directory replace it.
+- `sudo` and `sudoedit` use the same rules (`lib/trusted.js`): they receive the same password, so there should not be two standards.
+- When no trusted dialog is found, behavior is unchanged: `auto` falls back to the web page, and forced `native` denies and states which condition is missing.
+- `zenity`'s text label goes through `gtk_label_set_markup` by default (the call is visible in the binary, and `--no-markup` is its switch), so a command containing `<span foreground="#ffffff">` can draw itself in the same color as the background - it looks like a blank line, yet the whole command still executes. `--no-markup` is now passed, so the command is shown literally; `kdialog` has no such switch, so its text is XML-escaped before being passed.
 
-实测（本机）：把假 `zenity` 放进 `PATH` 首位后 `command -v zenity` 命中假身（`/tmp/dsa-fake-bin-*/zenity`），而插件的解析结果仍是 `/usr/bin/zenity`；同用户目录里的候选被拒绝（`undefined`）；`/tmp` 下指向真身的符号链接按目标判定（通过，返回 `/usr/bin/zenity`）。
+Measured locally: after putting a fake `zenity` at the front of `PATH`, `command -v zenity` hit the fake (`/tmp/dsa-fake-bin-*/zenity`), while the plugin still resolved to `/usr/bin/zenity`; a candidate in a user-owned directory was rejected (`undefined`); a symlink under `/tmp` pointing to the real binary was judged by its target (accepted, returning `/usr/bin/zenity`).
 
-**没有验证的部分**：目录链检查在本机没有夹具（这台机器上不存在「root 所有的可执行文件躺在可写目录里」的现成样本，造一个需要提权），只核对了 `/usr/bin`、`/usr/local/bin` 的属主与权限；`--password` 模式下文本究竟渲染不渲染 Pango 标记，当时没有用真窗口截图核对——只做了对照实验证明该组合接受 `--no-markup`（未知选项会 `rc=255` 报 `This option is not available`）；`kdialog` 分支当时也未实测（未安装），那处转义是对 Qt 富文本的静态处理，build 22 补上了截图核对。
+**Unverified here**: there is no local fixture for the directory-chain check (this machine has no ready-made sample of "a root-owned executable sitting in a writable directory", and creating one requires privilege escalation), so only the ownership and permissions of `/usr/bin` and `/usr/local/bin` were checked; whether the text actually rendered Pango markup in `--password` mode was not verified with a real window screenshot at the time - only a control experiment showed that the combination accepts `--no-markup` (an unknown option returns `rc=255` with `This option is not available`); the `kdialog` branch was also untested at the time (not installed), since that escaping was a static treatment of Qt rich text, and build 22 added the screenshot check.
 
-## build 18：把「覆盖到哪」写出来（N6）
+## build 18: write out "what is covered" (N6)
 
-审批的覆盖范围由两个硬编码事实决定：工具名在白名单里（`toolNames`，默认只有 `bash`），且命令行在 `arguments.command` 里。宿主若另有一个能执行命令的工具（别的插件注册的 `exec`、MCP 服务器提供的 `shell`、换个名字的 shell 工具），那些调用**既不会被拦，也不会留审计记录**——静默漏覆盖看起来和安全完全一样，这是审批门最不该有的性质。
+What an approval covers is determined by two hard-coded facts: the tool name is in the allowlist (`toolNames`, by default only `bash`), and the command line is in `arguments.command`. If the host has another tool that can execute commands (an `exec` registered by another plugin, a `shell` provided by an MCP server, a shell tool under a different name), those calls are **neither intercepted nor audited** - silent under-coverage looks exactly like safety, and that is the worst property an approval gate can have.
 
-工具清单是宿主的一个服务，它有三种「还没好」，build 18 上线连跑三次才逐个看清：
+The tool list is a host service, and it has three kinds of "not ready yet"; it took three runs after build 18 shipped to see each one clearly:
 
-1. 服务本身还没起来 —— `ctx.get('tools')` 是 `undefined`；
-2. 服务起来了，但工具插件还没注册 —— 清单是**空的**；
-3. 清单开始有条目了，但**里面还没有 `bash`** —— 视图是一条条填进去的。
+1. The service itself is not up yet - `ctx.get('tools')` is `undefined`;
+2. The service is up, but the tool plugins have not registered yet - the list is **empty**;
+3. The list has started to fill, but **does not contain `bash` yet** - the view is populated one entry at a time.
 
-前两种我一次都写成了「答案」（先是 `available:false`，后来是 `covered:[]`），第三种差点漏掉：那时清单非空，于是我把它当成了结案。这三次错法的共同点是把「不知道」写成了「已检查」。
+I wrote the first two off as "answers" at one point or another (first `available:false`, later `covered:[]`), and almost missed the third: the list was non-empty at that point, so I treated it as final. What the three mistakes had in common was writing "don't know" as "checked".
 
-还有第四层，也是最要命的一层：**`bash` 根本不在全局视图里**。工具除了全局注册，还会被挂进 agent 的装配里，本机的 shell 工具就是后者——只看全局视图，那份清单（33 个工具）永远不会包含被审批的那个工具本身，于是「没发现别的可执行命令的工具」这句话永远是空话。所以现在读的是**并集**：全局视图 + 每个在线会话自己的视图（运行时列举某个 agent 的工具也是这么读的）。
+There is a fourth layer, and it is the most critical: **`bash` is not in the global view at all**. Besides global registration, tools are also attached to an agent's assembly; the local shell tool is the latter kind - looking only at the global view, that list (33 tools) would never include the very tool being gated, so "no other command-executing tool was found" would always be an empty statement. So the plugin now reads the **union**: the global view + each live session's own view (enumerating an agent's tools at runtime works the same way).
 
-判定只有一条：**并集里能看见这道门声称覆盖的工具，才算读完**（`final`）。在那之前是 `partial`，同样写一行、但标 `final:false` 并带上视图数与工具总数。两个阶段各最多写一行，所以记录里能看到视图是怎么填满的，而不会被重试刷屏。读取时机是：服务出现时（`ctx.inject(['tools'])`）、启动后 2 秒与 8 秒各补读一次、其后由 30 秒的生命周期循环兜底，设置页每次打开还会重读。页面在 `final` 之前显示「工具清单还没就绪」，之后显示结论并带上清单总数。
+There is only one criterion: **the tool that this gate claims to cover must be visible in the union for the read to be complete** (`final`). Before that it is `partial`: the same line is written, but marked `final:false` and carrying the view count and total tool count. Each phase writes at most one line, so the log shows how the views filled up without being flooded by retries. Reads happen when the service appears (`ctx.inject(['tools'])`), 2 seconds and 8 seconds after startup, thereafter via a 30-second lifecycle loop, and again whenever the settings page is opened. Before `final`, the page shows "the tool list is not ready yet"; after that it shows the conclusion with the total list count.
 
-- **只报告，不拒绝**：判定行为一行没改。报告的作用是让操作者看清这道门的边界，而不是假装它没有边界。
-- 认的迹象：参数名是 `command` / `cmd` / `shell` / `exec` / `executable` / `argv`，或工具名里带 `bash` / `shell` / `terminal` / `exec` / `cmd` 一类词。
-- 故意不认 `script` / `code`：那是 JS / Python 负载，不是命令行；认它会把编排类工具（`workflow`）误报成 shell，而误报一多，这条提示就会被当作噪音无视。
-- 读不到工具清单（老宿主、服务不可用、那一刻还没就绪、清单为空）时**不写审计行**，页面显示「工具清单还没就绪」。把「不知道」记成一行正常的结论，读起来就像「已检查」。
-- 读的是**并集**：全局视图 + 每个在线会话的视图。没有任何会话时只能看到全局那部分，所以那种情况下报告必然是 `partial`，页面也说「还没就绪」——这正好是「不写已检查」的意思。并集仍然可能漏掉未挂载到任何在线会话上的工具，所以它是可见性，不是覆盖性证明。
-- 报告出某个工具并不等于能给它交付密码：shim 只注入 `bash` 那一次 spawn。真要用别的工具跑 sudo，要么失败（无 tty 时没人问密码），要么得另开一条交付路径——那不是「把名字加进白名单」能解决的。
-- 本机实测的清单是 105 个工具，带 `command` 参数的只有 `bash`；`workflow` 的参数是 `script`（编排子智能体），刻意未报。所以这一行在本机显示「仅 bash（清单共 105 个工具，未发现其他能执行命令的）」。
+- **Report only, do not deny**: not a single line of decision behavior changed. The report is meant to show the operator where this gate's boundary is, not to pretend it has none.
+- Signals recognized: a parameter named `command` / `cmd` / `shell` / `exec` / `executable` / `argv`, or a tool name containing words like `bash` / `shell` / `terminal` / `exec` / `cmd`.
+- Deliberately not recognized: `script` / `code` - those are JS / Python payloads, not command lines; recognizing them would misreport orchestration tools (`workflow`) as shells, and once false positives pile up, this warning gets ignored as noise.
+- When the tool list cannot be read (old host, service unavailable, not ready at that moment, empty list), **no audit line is written**, and the page shows "the tool list is not ready yet". Recording "don't know" as a normal conclusion line reads like "checked".
+- What is read is the **union**: the global view + each live session's view. With no sessions at all, only the global part is visible, so the report is necessarily `partial` in that case and the page says "not ready yet" - which is exactly what "do not write checked" means. The union can still miss tools that are not attached to any live session, so it is visibility, not proof of coverage.
+- Reporting a tool does not mean a password can be delivered to it: the shim is injected only into the one `bash` spawn. Actually running sudo through another tool would either fail (no one to ask for a password without a tty) or require a separate delivery path - which is not something "add the name to the allowlist" can solve.
+- The locally measured list contains 105 tools; the only one with a `command` parameter is `bash`; `workflow` takes a `script` parameter (orchestrating subagents), so it is deliberately not reported. Locally, this line therefore shows "bash only (105 tools in the list; no other command-executing tool found)".
 
-## build 19：窗口和页面对同一个核对码
+## build 19: the window and the page share one check code
 
-残余风险 8 说得很清楚：模型能自己起一个 `zenity --password`，窗口看起来与真审批窗口一样。样式挡不住，能挡的是**内容**——可内容里缺一个「这个窗口属于这一次请求」的凭据。摘要是个候选，但它由命令算出，模型自己也算得出来。
+Residual risk 8 makes it clear: the model can launch its own `zenity --password`, and the window looks the same as the real approval window. Style cannot stop that; what can stop it is the **content** - but the content lacked a credential proving that "this window belongs to this request". A digest is one candidate, but it is computed from the command, so the model can compute it too.
 
-所以每个请求现在带一个 6 位**核对码**：创建请求时随机生成，字母表去掉 `I`/`L`/`O`/`0`/`1` 这些易混字符；写进 `request` 审计行、网页面板的快照、以及系统对话框的正文。网页面板显示「核对码 XXXXXX」，`native` 模式下提示「系统对话框里会显示同一个核对码；对不上就别输密码」；`browser` 模式下则说明本模式不会弹系统对话框，任何系统窗口来要密码都不是本插件。
+So every request now carries a 6-character **check code**: generated randomly when the request is created, with the easily confused characters `I`/`L`/`O`/`0`/`1` removed from the alphabet; written to the `request` audit line, the web panel's snapshot, and the body of the system dialog. The web panel shows "check code XXXXXX"; `native` mode says "the system dialog will show the same check code; if it does not match, do not enter the password"; `browser` mode explains that this mode never opens a system dialog, so any system window asking for a password is not this plugin.
 
-它证明什么、不证明什么：
+What it proves, and what it does not:
 
-- 对**盲目仿冒**有效：没读过 pending 路由的窗口拿不到这个码，也没法从命令推出来；
-- 对**能读 pending 路由的东西**无效：那个路由只要求会话 cookie，而签名密钥与模型同权（见「威胁模型」），所以模型可以读走核对码再照抄。它的作用是把「随手弹一个假窗口」从零成本变成要多做一步，并给操作者一个明确、可核对的事实；**批准本身的凭据仍然是密码和你亲手点的那一下**。
-- 码不进入日志以外的持久存储，请求结清即随之丢弃；它不含任何秘密，所以写进审计行是安全的。
+- Effective against **blind impersonation**: a window that has not read the pending route does not get this code and cannot derive it from the command;
+- Not effective against **anything that can read the pending route**: that route requires only the session cookie, and the signing key has the same privileges as the model (see "Threat model"), so the model can read the check code and copy it. Its purpose is to turn "throw up a fake window on a whim" from zero cost into one extra step, and to give the operator a clear, verifiable fact; **the credentials for the approval itself are still the password and your own click**.
+- The code is not persisted outside the log and is discarded as soon as the request settles; it contains no secret, so writing it to the audit line is safe.
 
-## build 20：把 PTC 程序通道也说出来
+## build 20: report the PTC program channel too
 
-build 18 的覆盖自查只认「工具名 + 命令行参数」。对普通工具这是对的，对 PTC 呈现不够：`run_code` 的参数是 `code`（一段程序），按设计不在启发式里——可这段程序会在一个 Node 进程里执行，运行说明写明可 `await import(...)`，沙箱只约束文件访问。
+Build 18's coverage self-check recognizes only "tool name + command-line parameter". That is right for ordinary tools but insufficient for PTC presentation: `run_code`'s parameter is `code` (a program), which by design is not in the heuristic - yet that program executes in a Node process, its runtime documentation states that it can `await import(...)`, and the sandbox constrains only file access.
 
-会话是 `danger-full-access` 时，程序可以直接 `await import('node:child_process')` 起一个进程，包括 `sudo`，而它**不经过 `tools/pre-execute`**：没有对话框、没有审计，也拿不到 shim。程序里的 `tools.bash(...)` 调用仍被同一道门拦下——这是两条不同的路径，覆盖自查只看得见前一条。
+When the session is `danger-full-access`, a program can directly `await import('node:child_process')` and start a process, including `sudo`, and it **does not go through `tools/pre-execute`**: no dialog, no audit, and no shim. A `tools.bash(...)` call inside the program is still stopped by the same gate - these are two different paths, and the coverage self-check sees only the former.
 
-所以自查把 transport 单独报出来：并集里出现 `run_code` 时，报告带 `programs: ["run_code"]`，设置页在覆盖行下面多一行「PTC 程序通道」（写明程序可直接起进程、不经审批），`coverage` 审计行同样带 `programs`。行为仍然一行没改：不拒绝 PTC 会话，也不假装拦住程序里的 spawn。要真正收紧，只能让沙箱把进程能力一起限制，或不在 `danger-full-access` 下开 PTC。本机 profile 当前没有编排 PTC runtime，所以这一条是「启用前」的提示。
+So the self-check reports the transport separately: when `run_code` appears in the union, the report carries `programs: ["run_code"]`, the settings page adds a "PTC program channel" line beneath the coverage line (stating that programs can start processes directly without approval), and the `coverage` audit line also carries `programs`. Behavior still changed in no line at all: PTC sessions are not denied, and the plugin does not pretend to stop spawns from programs. To genuinely tighten this, either the sandbox must also restrict process capabilities, or PTC must not be enabled under `danger-full-access`. The local profile currently has no orchestration PTC runtime, so this is a "before you enable it" notice.
 
-## build 21：zenity 的密码框根本看不见命令（P0）
+## build 21: zenity's password dialog could not show the command at all (P0)
 
-给对话框加核对码后，操作者回了一句「仅对话框没看到」。在虚拟显示上对真 zenity 4.2.1 逐项截图核对，原因不是位置、也不是裁剪：
+After the check code was added to the dialog, the operator replied "I couldn't see it in the dialog". Screenshot-by-screenshot verification against real zenity 4.2.1 on a virtual display showed the cause was neither position nor clipping:
 
-- `zenity --help-password` 只有 `--password` / `--username`，**没有 `--text`**。传进去的文本被静默丢弃。也就是说，从 build 16 引入 native 模式起，对话框一直在问「这条命令的密码」，却**从未显示过命令、摘要或核对码**——「用户看到的 = bash 实际会执行的那条命令」这条不变量在 native 模式里被破坏了。
-- 同一台机器上，`--entry` 对话框会渲染 `--text`；加 `--hide-text` 输入仍是遮蔽的。退出码不变：取消/关闭 1、超时 5、空输入返回空串。
-- 现在 zenity 分支改为 `--entry --hide-text --text=…`：命令、核对码、摘要都显示在密码框上方（760 宽下完整显示 7 行；`<b>` 按字面显示，无标记注入，`--no-markup` 保留）。kdialog 分支本来就带文本参数，未变。
+- `zenity --help-password` offers only `--password` / `--username`, **not `--text`**. The text passed in was silently discarded. That is, from the introduction of native mode in build 16, the dialog had been asking for "the password for this command" while **never showing the command, digest, or check code** - so the invariant "what the user sees = the command bash will actually execute" was broken in native mode.
+- On the same machine, the `--entry` dialog renders `--text`; with `--hide-text` the input remains masked. Exit codes are unchanged: cancel/close 1, timeout 5, empty input returns an empty string.
+- The zenity branch now uses `--entry --hide-text --text=…`: the command, check code, and digest are shown above the password field (7 lines fully visible at width 760; `<b>` is shown literally with no markup injection, and `--no-markup` is retained). The kdialog branch already had a text parameter and is unchanged.
 
-为什么一直没发现：测试台断言的是**传给二进制的 argv**，argv 里确实有那段文本——是二进制把它丢掉了。教训是：GUI 表面的验证要看到渲染结果，参数一致不等于用户看得见。这期间（build 16–20）native 模式的批准者只能从网页只读面板得知命令内容；若页面不在视线内，批准就是在看不见命令的情况下输的密码。
+Why this went unnoticed for so long: the test harness asserted on **the argv passed to the binary**, and that argv did contain the text - it was the binary that dropped it. The lesson: verifying a GUI surface requires seeing the rendered result; matching arguments do not mean the user can see them. During this period (builds 16-20), approvers in native mode could learn the command content only from the read-only web panel; if the page was out of sight, they were entering the password without seeing the command.
 
-## build 22：拒绝理由也回到窗口里；kdialog 的换行
+## build 22: denial reasons also return to the window; kdialog line breaks
 
-网页里拒绝是二段式：点「拒绝」出现一个可选的理由输入框，再点「确认拒绝」。系统对话框只能是一个窗口、两个按钮、一个含义，塞不下第二个字段——真塞进去（`--forms` 同时放密码与理由）会让「确定」的含义取决于用户填了哪个框，这是审批窗口最不能有的歧义。所以改成：点「拒绝」之后紧接着弹第二个窗口问理由，按钮是「提交理由」/「跳过」。
+Denial on the web page is two-step: clicking "Deny" reveals an optional reason field, then you click "Confirm denial". A system dialog can be only one window with two buttons and one meaning, and it cannot hold a second field - actually squeezing one in (`--forms` with both password and reason) would make the meaning of "OK" depend on which field the user filled in, which is the one ambiguity an approval window must never have. So instead: after clicking "Deny", a second window immediately opens asking for a reason, with "Submit reason" / "Skip" buttons.
 
-不变的那条：**拒绝的结论从不被这个窗口改变**。跳过、Esc、关闭窗口、超时、对话框起不来，全部等价于「不带理由的拒绝」，与 build 21 及以前完全一样。
+What does not change: **the denial decision is never altered by this window**. Skipping, Esc, closing the window, timeout, or failure to launch the dialog are all equivalent to "denial without a reason", exactly as in build 21 and earlier.
 
-- 理由走与网页相同的 `normalizeReason`：控制字符折叠成空格、压成一行、上限 200 字（超出加 `…`）。
-- 理由窗口**不加** `--hide-text`：它只读输入，绝不能长得像密码框；密码只在第一个窗口里输。
-- 时长从剩余预算里扣（上限 60 秒）；剩余不足 3 秒就不问——宁可没有理由，也不能为了问理由把已定的拒绝变成「超时」。
-- 三种自动拒绝不问理由：密码连错 3 次、对话框超时、对话框启动失败——它们已经各有各的理由。
-- 理由与网页模式同路：进 `MESSAGES.rejected`，模型看到「拒绝理由：…」，审计的 `rejected` 行也带 `reason`。
+- The reason goes through the same `normalizeReason` as the web page: control characters folded to spaces, collapsed to one line, capped at 200 characters (truncation adds `…`).
+- The reason window does **not** add `--hide-text`: it is a plaintext input and must never look like a password field; the password is entered only in the first window.
+- Its duration is deducted from the remaining budget (capped at 60 seconds); if fewer than 3 seconds remain, it is not asked - better to have no reason than to turn an already-decided denial into a "timeout" just to ask for one.
+- Three automatic denials do not ask for a reason: 3 consecutive wrong passwords, dialog timeout, and dialog launch failure - each already has its own reason.
+- The reason travels the same route as in web mode: it enters `MESSAGES.rejected`, the model sees "denial reason: ...", and the audit `rejected` line also carries `reason`.
 
-同一轮核对了 kdialog 分支（25.12.3，此前本机未安装，只做过静态处理）：
+The kdialog branch was checked in the same round (25.12.3; it had not been installed locally before, only handled statically):
 
-- `kdialog --password <text>` **会**渲染文本（与 zenity 相反）；转义后的 `&amp;` / `&lt;` / `&gt;` 会渲染回原字符，截图确认。
-- 但它是 Qt 富文本，且**把字面换行折成空格**：3 行命令显示成一整段，看不出每条命令的边界。现在逐行转义后用 `<br/>` 连接，恢复一行一条命令。
-- `--ok-label` / `--cancel-label` 对密码框与输入框**不生效**（`--help` 列出这两个选项，但它们只作用于 yes/no 一类对话框），所以 kdialog 上按钮是系统默认的「确定/取消」。提示正文已写明点「确定」= 允许并执行。
-- kdialog 没有 `--timeout`，等待仍由调用方的计时器兜住。
+- `kdialog --password <text>` **does** render the text (unlike zenity); the escaped `&amp;` / `&lt;` / `&gt;` render back as the original characters, confirmed by screenshot.
+- But it is Qt rich text, and it **folds literal newlines into spaces**: a 3-line command displays as one paragraph, hiding the boundary between commands. Now each line is escaped and joined with `<br/>`, restoring one command per line.
+- `--ok-label` / `--cancel-label` **have no effect** on password and input dialogs (`--help` lists both options, but they apply only to yes/no-style dialogs), so the kdialog buttons are the system defaults, "OK/Cancel". The prompt text already states that clicking "OK" means allow and execute.
+- kdialog has no `--timeout`, so waiting is still bounded by the caller's timer.
 
-**没有验证的部分**：kdialog 取消时的退出码只按 KDialog 惯例（1）推断，没有用合成按键真的点一次——本机没有 xdotool/xte；测试台用假二进制覆盖了同一条分支。代码对所有非 0 退出码一律按「取消/跳过」处理，所以即便它换个非 0 值也不会被读成输入。
+**Unverified here**: kdialog's cancel exit code was inferred only from the KDialog convention (1), without actually clicking with a synthetic key event - this machine has no xdotool/xte; the test harness covered the same branch with a fake binary. The code treats every non-zero exit code as "cancel/skip", so even if it used a different non-zero value it would not be read as input.
 
-## build 23：一行长命令把窗口撑出屏幕
+## build 23: a single long command line pushes the window off screen
 
-zenity 的文本区不会自动换行：窗口按最长那一行撑开，`--width=760` 只是最小宽度。build 22 及以前把命令原样塞进对话框，于是「一行长命令」直接变成一个比屏幕还宽的窗口——**按钮跑到屏幕外**，而它正等着你点。
+zenity's text area does not wrap: the window expands to the longest line, and `--width=760` is only a minimum width. Build 22 and earlier put the command verbatim into the dialog, so a "one long line" turned directly into a window wider than the screen - **the buttons move off screen**, while that is exactly what is waiting for your click.
 
-在无头 X（Xvfb，强制 GTK 走 X11）里对 zenity 4.2.1 量过：
+Measured under headless X (Xvfb, forcing GTK onto X11) with zenity 4.2.1:
 
-| 正文 | 窗口 |
+| Text | Window |
 | --- | --- |
-| 短文本 | 760 × 266 |
-| 300 字符单行 | **2074** × 266 |
-| 88 个 `M` | 1035 × 266 |
-| 4 行 × 80 字符 | 760 × 324 |
+| Short text | 760 × 266 |
+| 300-character single line | **2074** × 266 |
+| 88 `M`s | 1035 × 266 |
+| 4 lines × 80 characters | 760 × 324 |
 
-宽度随最长行线性增长，普通命令约 6.9 px/字符。本机审计日志里 2026-10-30 有一条 382 字符的单行 `ssh arch '…'`，按同样比例窗口会有 ~2600 px——比 1920 px 的屏幕还宽。
+Width grows linearly with the longest line, about 6.9 px/character for ordinary commands. The local audit log has a 382-character single-line `ssh arch '…'` on 2026-10-30; at the same ratio that window would be about 2600 px - wider than a 1920 px screen.
 
-修法是**在宿主侧折行**，而不是指望对话框：
+The fix is to **wrap on the host side**, not to rely on the dialog:
 
-- 正文按**显示宽度**折到 80 列（CJK / 全角 / emoji 计 2 列），续行以 `↳ ` 开头，并在正文里写明「以 ↳ 开头的行是上一行的折行显示，命令内容没有改变」——折行只改排版，一个字都不删、不换位，所以「看到的 = 实际执行的」这条不变量仍然成立。
-- 80 列是按最坏情况选的：80 个最宽的 `M` 在 760 px 的对话框里约 949 px，普通命令文本远小于 760，所以窗口不再随命令增长。验算：同一段 306 字符命令折行后，窗口是 **760 × 459**。
-- 折行把「行数」变成了「高度」，所以 native 模式另加一道**显示行**上限 30 行：24 行 × 400 字符的命令折完是 120 行，比屏幕还高，同样直接拒绝，并在审计的 `denied` 行里写 `rows` 与 `rowCap`。
-- 没有变的：单行仍上限 400 字符（超出直接拒绝，不折成一个看不见尾巴的东西），命令行数仍是 24。
+- The text is wrapped to 80 columns by **display width** (CJK / full-width / emoji count as 2 columns), continuation lines start with `↳ `, and the text states "lines beginning with ↳ are wrapped continuations of the previous line; the command content is unchanged" - wrapping changes only layout, deletes not a single character, and reorders nothing, so the invariant "what you see = what actually runs" still holds.
+- 80 columns was chosen for the worst case: 80 of the widest `M`s take about 949 px in a 760 px dialog, while ordinary command text is far below 760, so the window no longer grows with the command. Check: the same 306-character command wrapped yields a **760 × 459** window.
+- Wrapping turns "line count" into "height", so native mode adds a **displayed-line** cap of 30 lines: a 24-line × 400-character command wraps to 120 lines, taller than the screen, and is likewise denied outright, with `rows` and `rowCap` written to the audit `denied` line.
+- Unchanged: a single line is still capped at 400 characters (anything longer is denied outright rather than wrapped into something whose tail you cannot see), and the command line count is still 24.
 
-**没有验证的部分**：只对 zenity 4.2.1 量了几何；kdialog 的折行逻辑走同一条 `dialogText`，但它的窗口宽度由 Qt 自己决定，本机没有装 kdialog，未量。
+**Unverified here**: geometry was measured only for zenity 4.2.1; the wrapping logic for kdialog goes through the same `dialogText`, but its window width is decided by Qt itself, kdialog is not installed locally, and it was not measured.
 
-## build 26：被包装程序的 `-h` 被当成了 sudo 的 `-h`（issue #1）
+## build 26: a wrapped program's `-h` was treated as sudo's `-h` (issue #1)
 
-shim 用 `for arg do` 遍历**全部**参数去找「不需要密码的元数据形式」，于是任何把裸 `-h` 传给被包装程序的命令（`df -h`、`free -h`、`dumpe2fs -h`、`ls -h`）都被判成 `sudo -h`，`-A` 被丢掉。后果不是「命令失败」这么轻：
+The shim used `for arg do` to iterate over **all** arguments looking for a "password-free metadata form", so any command passing a bare `-h` to the wrapped program (`df -h`, `free -h`, `dumpe2fs -h`, `ls -h`) was judged to be `sudo -h`, and `-A` was dropped. The consequences are not as mild as "the command fails":
 
-1. 真 sudo 没有 askpass 助手，PAM 收不到密码；
-2. 这表现为一次**普通的认证失败**，于是计入 `pam_faillock`；
-3. 默认 `deny=3`，三次就锁号——`system-auth` 里带 faillock 的机器上，SSH 一起锁。
+1. Real sudo has no askpass helper, so PAM never receives a password;
+2. This appears as an **ordinary authentication failure**, so it counts toward `pam_faillock`;
+3. With the default `deny=3`, three failures lock the account - and on machines whose `system-auth` includes faillock, SSH is locked out along with it.
 
-审计日志 meanwhile 记的是 `credential: askpass`、`finished`，看起来一切正常：`-A` 从未真正加上，而插件以为交付成功了。
+Meanwhile, the audit log recorded `credential: askpass` and `finished`, making everything look normal: `-A` had never actually been added, while the plugin believed delivery had succeeded.
 
-修法是**只看 `$1`**，与 `analysis.js` 里 `METADATA_ONLY_SUDO` 的判定口径对齐（那里本来就要求标志紧跟 `sudo` 且结束整行）。但 issue 建议的纯 `case "$1"` 还不够：sudo-rs 拒绝 `--reset-timestamp` 与 `--askpass` 同时出现，所以 `sudo -k ls` 这种「元数据标志 + 命令」的形式若丢掉 `-A`，会退化成 `sudo: A terminal is required to authenticate`。因此透传还要求 `$#` 为 1——只有**单独**的元数据形式才不需要 `-A`。
+The fix is to **look only at `$1`**, aligned with the `METADATA_ONLY_SUDO` criterion in `analysis.js` (which already required the flag to immediately follow `sudo` and end the line). But the issue's suggested plain `case "$1"` is not enough: sudo-rs rejects `--reset-timestamp` together with `--askpass`, so a "metadata flag + command" form such as `sudo -k ls` that dropped `-A` would degrade to `sudo: A terminal is required to authenticate`. Pass-through therefore also requires `$#` to be 1 - only the **standalone** metadata form does not need `-A`.
 
-| 命令 | 修前 | 修后 |
+| Command | Before fix | After fix |
 | --- | --- | --- |
-| `sudo df -h` | `df -h`（丢 `-A`） | `-A df -h` |
-| `sudo dumpe2fs -h /dev/sda` | `dumpe2fs -h /dev/sda`（丢 `-A`） | `-A dumpe2fs -h /dev/sda` |
+| `sudo df -h` | `df -h` (drops `-A`) | `-A df -h` |
+| `sudo dumpe2fs -h /dev/sda` | `dumpe2fs -h /dev/sda` (drops `-A`) | `-A dumpe2fs -h /dev/sda` |
 | `sudo -k` | `-k` | `-k` |
-| `sudo -k ls` | `-k ls`（丢 `-A`） | `-A -k ls` |
+| `sudo -k ls` | `-k ls` (drops `-A`) | `-A -k ls` |
 
-**次生问题：锁号被报成「密码不正确」。** `pam_faillock` 的 `preauth` 在**校验密码之前**就拒绝，所以锁号期间每个密码都失败，包括正确的那个。插件原来把它读成「密码错」，于是提示「密码连续 3 次不正确」——用户会一直重试，而每次重试都在续命这把锁。本机实测：`sudo -k -S -v` 在锁号时只输出 `sudo: Authentication failed, try again.`，与真·密码错误**逐字相同**，所以不能只靠 stderr 分辨。
+**Secondary problem: lockout was reported as "incorrect password".** `pam_faillock`'s `preauth` rejects **before verifying the password**, so every password fails while locked, including the correct one. The plugin used to read this as "wrong password" and show "password incorrect 3 times in a row" - the user keeps retrying, and every retry extends the lockout. Measured locally: when locked, `sudo -k -S -v` prints only `sudo: Authentication failed, try again.`, **word-for-word identical** to a genuine wrong password, so stderr alone cannot distinguish them.
 
-现在 `authenticate()` 返回 `{ ok, reason }`，`reason` 为 `locked` / `wrong-password` / `unknown`：
+`authenticate()` now returns `{ ok, reason }`, where `reason` is `locked` / `wrong-password` / `unknown`:
 
-- **校验前**先读 `faillock --user` 的计数（`deny` 从 `/etc/security/faillock.conf` 读，缺省 3）。已经锁了就不再去撞 PAM——**不再新增失败记录**，这是关键：原来的重试循环本身在延长锁定。
-- 校验后若失败，先看 sudo 的 stderr 有没有 PAM 的锁号文案（`preauth` 没加 `silent` 时才有），再看一次计数。
-- 两个信号都拿不到时返回 `unknown`，**不**当作「密码错」——宁可让文案保留锁号的可能，也不把锁号说成密码错。
+- **Before verification**, read the count from `faillock --user` (`deny` is read from `/etc/security/faillock.conf`, default 3). If it is already locked, do not hit PAM again - **no new failure is recorded**, which is the key point: the old retry loop was itself extending the lockout.
+- If verification fails, first check sudo's stderr for PAM's lockout wording (present only when `preauth` has no `silent`), then check the count again.
+- When neither signal is available, return `unknown` and **do not** treat it as "wrong password" - better to leave the message open to the possibility of a lockout than to call a lockout a wrong password.
 
-两个界面都改了：native 对话框遇到 `locked` 直接拒绝并说明「密码本身没有错，请先 `faillock --reset`」，不再重开密码框；网页面板返回 `sudo-approve/locked-out`（HTTP 423），且**保留已输入的密码**——重打一个正确的密码只会再记一次失败。请求本身不结清，解锁后同一个面板还能继续用。
+Both interfaces changed: on `locked`, the native dialog denies outright and states "the password itself is not wrong; run `faillock --reset` first", and does not reopen the password field; the web panel returns `sudo-approve/locked-out` (HTTP 423) and **keeps the entered password** - retyping a correct password would only record another failure. The request itself is not settled, so the same panel remains usable after unlocking.
 
-**没有验证的部分**：本机（Ubuntu 26.04 / sudo-rs 0.2.13）的 `/var/run/faillock` 不存在，`faillock --user` 读不到 tally，所以 `locked` 分支只用假 sudo 与假探针验证过，**没有在真锁号的机器上跑通**。issue 报告的环境是 Arch + sudo 1.9.17p2 + `pam_faillock` 在 `system-auth` 里，那里的 tally 可读性未实测。`faillock` 二进制按 `lib/trusted` 的规则从固定路径解析（`/usr/sbin`、`/sbin`、`/usr/bin`、`/bin`），不走 `PATH`。
+**Unverified here**: on this machine (Ubuntu 26.04 / sudo-rs 0.2.13) `/var/run/faillock` does not exist, so `faillock --user` cannot read a tally; the `locked` branch has therefore been verified only with a fake sudo and a fake probe, and **has never been exercised on a machine with a real lockout**. The environment in the issue is Arch + sudo 1.9.17p2 + `pam_faillock` in `system-auth`, where the readability of the tally has not been measured. The `faillock` binary is resolved from fixed paths (`/usr/sbin`, `/sbin`, `/usr/bin`, `/bin`) by `lib/trusted` rules, not through `PATH`.
 
-## build 28：适配 DSH 0.3（根工具注册表与执行主机）
+## build 28: adapting to DSH 0.3 (root tool registry and execution host)
 
-DSH 0.3 删除了 `tools.schemas()` 与 `tools.selectExecutor()`，并把工具执行环境改名为执行主机（`exec.host`）。这些变化不改变审批模型，但有三处接口与一处新通道需要处理：
+DSH 0.3 removed `tools.schemas()` and `tools.selectExecutor()`, and renamed the tool execution environment to the execution host (`exec.host`). These changes do not alter the approval model, but three interfaces and one new channel need to be handled:
 
-- **覆盖自查**改读 `tools.getAll(scope)`（每个存活 Agent 选中根注册表的条目，并保留旧的 `schemas(scope)` 回退）。`run_code` 在 0.3 是 PTC 根注册表的条目，`tools.get('run_code', scope)` 能直接认出；0.2.2 的 `selectExecutor().describe()` 路径继续保留。
-- **PTC 预算**：`ToolExecution.parent` 从裸 token 变成了 `{ token, host }`，嵌套调用取 `parent.token` 与 `run_code` 程序的开始时间对账，旧的裸 token 也继续兼容。
-- **非本机执行主机**：0.3 的 bash 可被路由到远端执行主机。`exec.host` 非空时，插件在弹面板之前直接拒绝并记 `denied reason:"exec-host"`——本地密码校验与临时 shim 只对宿主本机有效，不能假装批准了远端 sudo。
-- 客户端运行在 React 19（从模块表取 React，不使用已移除 API），槽位注册与样式 token 不变；`engines.dsh` 放宽为 `>=0.2.1-rc.3 <0.4.0-0`。
+- **Coverage self-check** now reads `tools.getAll(scope)` (the root-registry entries selected by each live Agent, keeping the old `schemas(scope)` fallback). In 0.3, `run_code` is an entry in the PTC root registry and can be recognized directly via `tools.get('run_code', scope)`; the 0.2.2 `selectExecutor().describe()` path is retained.
+- **PTC budgets**: `ToolExecution.parent` changed from a bare token to `{ token, host }`; nested calls use `parent.token` to reconcile with the `run_code` program's start time, and old bare tokens remain supported.
+- **Non-local execution hosts**: in 0.3, bash can be routed to a remote execution host. When `exec.host` is non-empty, the plugin denies directly before showing the panel and records `denied reason:"exec-host"` - local password verification and the temporary shim are valid only on the host machine, and the plugin cannot pretend to have approved remote sudo.
+- The client runs on React 19 (React comes from the module table, with no removed APIs used); slot registration and style tokens are unchanged; `engines.dsh` is relaxed to `>=0.2.1-rc.3 <0.4.0-0`.
 
-**没有验证的部分**：DSH 0.3 的 PTC 会话实机 sudo 验收仍依赖活的 PTC runtime 编排；覆盖自查在 PTC 根注册表下只能看到 `run_code` 条目，看不到程序绑定的完整清单（DSH 0.3 起 `ctx.tools` 不公开 PTC 绑定列表）。
+**Unverified here**: real-machine sudo acceptance of DSH 0.3 PTC sessions still depends on live PTC runtime orchestration; under the PTC root registry the coverage self-check sees only the `run_code` entry, not the full list of program bindings (since DSH 0.3, `ctx.tools` does not expose the PTC binding list).
 
-## 当前残余风险（有意接受）
+## Current residual risks (deliberately accepted)
 
-1. **文本识别仍可被绕过**。用引号拼接（`s""udo`）、命令替换（`$(printf …)`）、把命令写进脚本文件再 `bash` 它、`source`/`eval` 之类完全不出现这个词的写法，插件拦不住。这台机器上 sudo 在无终端时无法索取密码，所以这类命令通常直接失败；但若时间戳缓存仍然有效、或同一条命令里已经有一行被批准的 sudo（同一进程树共享缓存与临时 `sudo`），它们就能成功。
-2. **凭据在命令运行期间可被读取**。sudo 需要从一个临时文件取密码，该文件仅本人可读，命令结束即删除；但被批准的命令本身以你的身份运行，读得到它。这是「批准即授权」的固有代价。
-3. **页面自述不等于证明**。「在前台」「有手势」都是页面自己上报的。手势的**顺序**已经修正（批准不能再自带证据），但内容仍然是页面的说法，挡不住一段已经能驱动页面的脚本。
-4. **`remember: session` 等于关掉密码这一环**。会话内记住密码之后，「批准」不再需要输入密码；而批准只需要一次能从页面发出的请求。配合「页面与模型同权」，它意味着：在你输入过一次密码之后，能驱动页面（或能签 cookie）的东西可以在你不动手的情况下批准后续命令。默认值是 `never`；要用就当作「这道门只剩一次点击的摩擦」。
-5. **sudo 缓存窗口**。默认 `timestamp_type=tty` 下，无终端进程之间不共享时间戳缓存（本机实测），所以不存在「一次批准换来 15 分钟免密」的外溢；插件会在审批开始时与命令结束后各 `sudo -k` 一次，但无终端的 `sudo -k` 只作废**宿主自己**那一份记账，作废不了你在交互终端里已经获得的记录。换到 `timestamp_type=global` 的环境，这个窗口就会重新出现。
-6. **同用户即同权限**。任何以你的身份运行的进程本来就能读你的家目录、读 DSH 的凭据库、直接修改插件配置。插件不试图防御这一点。
-7. **页面里的脚本能读到密码明文本体**（仅 `browser` 模式）。密码在网页的输入框里键入，同源脚本（任何已安装插件的前端、扩展、开发者工具）在输入期间就直接读得到 DOM 里的值。`native` 模式下页面里没有密码框，这一条消失；但对话框会把命令文本放进 `zenity` 的 argv，同一用户的 `ps` 看得到。
-8. **模型可以自己弹一个长得一样的密码窗口**（仅 `native` 模式）。它在 bash 里直接跑 `zenity --password` 即可：用户看到的窗口与真审批窗口几乎一样，输入的密码当场进模型上下文。这不是可以改掉的缺陷——同一个用户能起同一个程序（残余风险 6）。可核对的是内容：真审批窗口一定列出**将要执行的整条命令**、摘要与 6 位核对码，而且那条命令刚在对话里被发起；网页面板同时在显示的话，两边的核对码相同。只问密码、不列命令的窗口一概不要输入。能读 pending 路由的东西（包括模型）可以抄走核对码再仿冒（见 build 19 一节），所以这个码提高的是成本，不是边界。
-9. **强制 `native` + 远程部署时，拒绝原因指向了另一个开关**。此时报文说的是「本部署接受非回环地址的浏览器连接（`allowRemoteDeployment=false`）」，而真正不合格的是 `passwordDialog: native` 要求的对话框资格（无远程信任本就是其中一条）。判断是安全的（拒绝、fail-closed），但容易读成「打开 `allowRemoteDeployment` 就好了」——不要开。
-10. **PTC 模式下程序自身起的进程不在审批内**（`danger-full-access`）。`run_code` 的程序可以自己 `await import('node:child_process')` 起进程，不经过审批、也不留审计；程序里的 `tools.bash(...)` 调用仍被拦。本机尚未编排 PTC runtime，所以这条暂不生效；一旦启用，设置页会单独列出这条通道。要收紧只能靠沙箱把进程能力一起限制。
+1. **Text recognition can still be bypassed**. Quotation concatenation (`s""udo`), command substitution (`$(printf …)`), writing the command into a script file and running `bash` on it, `source`/`eval`, and similar forms in which the word never appears at all cannot be stopped by the plugin. On this machine sudo cannot ask for a password without a terminal, so such commands usually fail outright; but if the timestamp cache is still valid, or the same command already contains an approved sudo line (the same process tree shares the cache and the temporary `sudo`), they can succeed.
+2. **The credential can be read while the command runs**. sudo must read the password from a temporary file, readable only by you and deleted when the command finishes; but the approved command itself runs as you and can read it. This is the inherent cost of "approval is authorization".
+3. **The page's own report is not proof**. "In the foreground" and "a gesture happened" are both reported by the page itself. The **order** of gestures has been fixed (an approval can no longer carry its own evidence), but the content is still the page's word, and cannot stop a script that is already able to drive the page.
+4. **`remember: session` is equivalent to turning off the password step**. Once the password is remembered for the session, "approval" no longer needs a password entry; and approval only requires a request that the page can send. Combined with "the page and the model have the same privileges", this means: after you have entered the password once, anything that can drive the page (or sign cookies) can approve subsequent commands without you lifting a finger. The default is `never`; if you use it, treat it as "this gate has only the friction of one click left".
+5. **The sudo cache window**. Under the default `timestamp_type=tty`, terminal-less processes do not share the timestamp cache (measured locally), so there is no spillover of "one approval buys 15 minutes without a password"; the plugin runs `sudo -k` once at the start of approval and once after the command ends, but a terminal-less `sudo -k` invalidates only the **host's own** record and cannot invalidate the record you have already obtained in an interactive terminal. In an environment with `timestamp_type=global`, this window reappears.
+6. **Same user means same privileges**. Any process running as you can already read your home directory, read DSH's credential store, and modify the plugin configuration directly. The plugin does not attempt to defend against this.
+7. **Scripts in the page can read the password plaintext itself** (`browser` mode only). The password is typed into a web input field, so same-origin scripts (any installed plugin's front end, extensions, developer tools) can read the value directly from the DOM while it is being entered. In `native` mode there is no password field in the page, so this item disappears; but the dialog puts the command text into `zenity`'s argv, which `ps` can see for the same user.
+8. **The model can pop up its own look-alike password window** (`native` mode only). It can simply run `zenity --password` in bash: the window the user sees is nearly identical to the real approval window, and the password entered goes straight into the model's context. This is not a defect that can be fixed - the same user can start the same program (residual risk 6). What can be verified is the content: the real approval window always lists **the entire command to be executed**, the digest, and the 6-character check code, and that command has just been initiated in the conversation; if the web panel is showing at the same time, the check codes on both sides match. Never enter a password into a window that only asks for a password and does not list the command. Anything that can read the pending route (including the model) can copy the check code and impersonate the window (see the build 19 section), so this code raises the cost, not the boundary.
+9. **With forced `native` + a remote deployment, the denial reason points at a different switch**. In this case the message says "this deployment accepts browser connections from non-loopback addresses (`allowRemoteDeployment=false`)", whereas what actually disqualifies it is the dialog eligibility required by `passwordDialog: native` (no remote trust is itself one of the conditions). The judgment is safe (deny, fail-closed), but it reads too easily as "just turn on `allowRemoteDeployment`" - do not.
+10. **Processes started by programs themselves are outside approval in PTC mode** (`danger-full-access`). A `run_code` program can `await import('node:child_process')` to start a process on its own, bypassing approval and leaving no audit record; `tools.bash(...)` calls inside the program are still intercepted. The local setup has not yet orchestrated a PTC runtime, so this item does not yet apply; once enabled, the settings page lists this channel separately. Tightening it can only come from the sandbox also restricting process capabilities.
 
-## 代码落点
+## Code locations
 
-不变量分散在几个模块里，改哪一条先看这里，别在别的文件里另立一套判断。
+The invariants are spread across several modules; before changing one of them, look here first rather than establishing a separate rule in another file.
 
-| 文件 | 它负责的 |
+| File | What it is responsible for |
 |---|---|
-| `lib/analysis.js` | 面板显示什么：续行折叠、逐行扫描、`sudo` 词元、截断判定、命令摘要 |
-| `lib/gate.js` | 面板与队列、在线/手势判定、核对码的生成与下发、`decide` 的全部拒绝分支、`armed` 的发放与复核 |
-| `lib/shim.js` | PATH shim 与 askpass 助手的生成/清理，以及把 PATH 注入单次 spawn 的 `shell.resolve` 包装。shim 只看 `$1` 且要求 `$#` 为 1 才透传元数据形式（build 26） |
-| `lib/sudo-auth.js` | 密码校验（`authenticate` 区分锁号/密码错）、时间戳缓存探测与清除、一次性凭据交付（两条路径都会 `sudo -k`） |
-| `lib/lockout.js` | 锁号判定：`faillock --user` 计数、`deny` 读取、sudo stderr 的 PAM 锁号文案 |
-| `lib/config.js` | 配置解析与覆盖文件；哪些键网页可改、哪些只认文件 |
-| `lib/routes.js` | 三个 Fetch 路由；「手势快照先于 `notePresence`」就在这里 |
-| `lib/prompt.js` | 告诉模型怎么调用 sudo（原生 / PTC 两种形态二选一） |
-| `lib/ptc.js` | `run_code` 程序的预算记账与嵌套等待时长 |
-| `lib/native-dialog.js` | 系统对话框：资格采样、弹窗（zenity 走 `--entry --hide-text`，`--password` 不显示文本）、重试、行数上限、按显示宽度折行与显示行上限、核对码、`--no-markup` / XML 转义 + `<br/>`、拒绝后的理由窗口 |
-| `lib/coverage.js` | 覆盖自查：比对宿主工具清单与白名单，报告未覆盖的可疑工具与 PTC 程序通道（只报告，不拒绝） |
-| `lib/trusted.js` | 二进制可信解析：固定候选、`realpath`、属主与权限、上级目录链。`sudo` / `sudoedit` / 对话框共用 |
-| `index.js` | 装配：建模块、传依赖、注册钩子。**`AsyncLocalStorage` 只有这里的一个实例** |
+| `lib/analysis.js` | What the panel displays: continuation folding, line-by-line scanning, `sudo` tokens, truncation decisions, command digest |
+| `lib/gate.js` | Panel and queue, presence/gesture judgment, check code generation and distribution, all denial branches of `decide`, issuance and re-checking of `armed` |
+| `lib/shim.js` | Generation/cleanup of the PATH shim and askpass helper, and the `shell.resolve` wrapper that injects PATH into a single spawn. The shim looks only at `$1` and requires `$#` to be 1 before passing through the metadata form (build 26) |
+| `lib/sudo-auth.js` | Password verification (`authenticate` distinguishes lockout from wrong password), timestamp cache probing and clearing, one-time credential delivery (both paths run `sudo -k`) |
+| `lib/lockout.js` | Lockout determination: `faillock --user` counting, `deny` reading, PAM lockout wording on sudo's stderr |
+| `lib/config.js` | Config parsing and override file; which keys the web page can change and which are file-only |
+| `lib/routes.js` | Three Fetch routes; "the gesture snapshot precedes `notePresence`" lives here |
+| `lib/prompt.js` | Tells the model how to invoke sudo (choose one of two forms: native / PTC) |
+| `lib/ptc.js` | Budget accounting and nested wait durations for `run_code` programs |
+| `lib/native-dialog.js` | System dialog: eligibility sampling, popup (zenity uses `--entry --hide-text`; `--password` does not show text), retries, line limit, wrapping by display width and displayed-line cap, check code, `--no-markup` / XML escaping + `<br/>`, reason window after denial |
+| `lib/coverage.js` | Coverage self-check: compares the host tool list with the allowlist and reports suspicious uncovered tools and the PTC program channel (report only, do not deny) |
+| `lib/trusted.js` | Trusted binary resolution: fixed candidates, `realpath`, ownership and permissions, parent directory chain. Shared by `sudo` / `sudoedit` / dialogs |
+| `index.js` | Assembly: create modules, pass dependencies, register hooks. **`AsyncLocalStorage` has exactly one instance, here** |
 
-## 审计
+## Audit
 
-每次请求都会写一行 JSON 到 `~/.dsh/logs/dsh-sudo-approve.log`（仅本人可读写），包含：请求/排队/批准/拒绝/超时/执行/结束、会话与调用 id、`request` 行上的 6 位核对码、命令摘要（SHA-256 前 16 位）、命令行数、凭据交付方式（`askpass` / `timestamp`）。批准行在复用会话内记住的密码时会带 `memo: true`，便于事后分辨「哪一次没有输入密码」；`rejected` 行在用户填了理由时带 `reason`（网页与原生对话框同一条口径）。**日志中不含密码，也不含命令行全文。**
+Every request writes a JSON line to `~/.dsh/logs/dsh-sudo-approve.log` (readable and writable only by you), containing: request/queued/approved/denied/timed out/executing/finished, session and call ids, the 6-character check code on the `request` line, command digest (first 16 characters of SHA-256), command line count, and credential delivery method (`askpass` / `timestamp`). The approval line carries `memo: true` when it reuses a session-remembered password, to distinguish after the fact "which approval did not enter a password"; the `rejected` line carries `reason` when the user filled in one (same criterion for the web page and the native dialog). **The log contains neither the password nor the full command line.**
 
-启动时另有两行：`loaded`（build、密码输入端 `dialog`、解析到的 `dialogBinary`）与 `coverage`（`final`、读到的视图数 `views`、并集里的工具总数 `tools`、白名单命中的工具、未覆盖的可疑工具与其理由；PTC 呈现下另有 `programs: ["run_code"]`——它的程序可直接起进程，不经审批；视图填充过程中可能先来一行 `final:false`）。覆盖自查只认 `bash` 这一行口径：`uncovered` 为空只代表「没有发现别的可执行命令的工具」，不代表审批在语义上覆盖了一切。
+At startup there are two more lines: `loaded` (build, password input endpoint `dialog`, resolved `dialogBinary`) and `coverage` (`final`, number of views read `views`, total tool count `tools` in the union, tools matched by the allowlist, suspicious uncovered tools with their reasons; under PTC presentation there is also `programs: ["run_code"]` - its programs can start processes directly without approval; while views are filling, a `final:false` line may arrive first). The coverage self-check applies only the `bash`-line criterion: an empty `uncovered` means only "no other command-executing tool was found", not that approval semantically covers everything.
 
-## 报告问题
+## Reporting issues
 
-发现与本文件描述不符的行为，请带上面板截图与 `~/.dsh/logs/dsh-sudo-approve.log` 中对应时间段的内容提交 issue。
+If you find behavior that does not match this document, please submit an issue with a panel screenshot and the corresponding time range from `~/.dsh/logs/dsh-sudo-approve.log`.
