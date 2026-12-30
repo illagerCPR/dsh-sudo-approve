@@ -59,6 +59,7 @@ The following are out of scope: anyone who already has the login password, proce
 - `passwordDialog: auto` uses the host system dialog when "local graphical session, loopback-only bind, not launched over SSH, no remote authority trust, trusted zenity / kdialog present" all hold; the web page then shows queued commands read-only and cannot approve them. When the conditions do not hold it falls back to the web panel. Forcing `native` without the conditions refuses execution instead of silently degrading.
 - The password is submitted only to the DSH Host process and never enters the model context, session log, or ordinary logs. In web panel mode the password exists briefly in the page DOM and same-origin scripts can read it; in system dialog mode there is no password input in the page.
 - Web panel mode works on every platform; system dialog mode depends on a graphical session and, on Linux, on a trusted `zenity` or `kdialog`.
+- The askpass shim is delivered only to the spawn of the approved call, through the executor's per-spawn hook (falling back to the shell service's `resolve` when needed). The process-wide `PATH` is never modified. If no per-spawn hook can be installed and no usable sudo timestamp cache exists, approval is refused before asking for a password; if an approved call finishes without consuming the shim, its result is reported as a failure.
 
 ## Known limitations and residual risks
 

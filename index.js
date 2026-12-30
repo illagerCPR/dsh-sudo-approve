@@ -46,7 +46,7 @@ import { errorText, isPlainObject } from './lib/util.js'
 /** Plugin identity used in route paths, log lines and dir prefixes. */
 const NAME = 'dsh-sudo-approve'
 /** Bumped whenever a change has to be confirmed as live in the running Host. */
-const BUILD = 30
+const BUILD = 31
 /** Fallback PATH when the Host process has none. */
 const FALLBACK_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 
@@ -289,7 +289,25 @@ export function apply(ctx, rawConfig) {
 
   const nativeDialog = createNativeDialog({ audit, authenticate: sudoAuth.authenticate, locale: localeOf })
 
-  const gate = createGate({ ctx, config, audit, remembered, ptc, surfaceOf, nativeDialog, messages, locale: localeOf })
+  const gate = createGate({
+    ctx,
+    config,
+    audit,
+    remembered,
+    ptc,
+    surfaceOf,
+    nativeDialog,
+    messages,
+    locale: localeOf,
+    delivery: () => {
+      if (shim.isScoped()) return true
+      // Without a per-spawn shim seam, only the sudo timestamp path can carry
+      // the credential. Refuse only when that alternative is unavailable too.
+      if (config().credential === 'timestamp') return true
+      if (config().credential === 'askpass') return false
+      return sudoAuth.timestampUsable()
+    },
+  })
 
   installPrompt({ ctx, name: NAME, config, ptc, surfaceOf, locale: localeOf })
   installRoutes({

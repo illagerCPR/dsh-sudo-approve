@@ -57,6 +57,6 @@
     }
   },
   "scripts": {
-    "test": "node test/native.mjs && node test/inactive.mjs && node test/client.mjs && node test/audit.mjs && node test/split.mjs && node test/coverage.mjs && node test/i18n.mjs"
+    "test": "node test/native.mjs && node test/inactive.mjs && node test/client.mjs && node test/audit.mjs && node test/split.mjs && node test/delivery.mjs && node test/coverage.mjs && node test/i18n.mjs"
   }
 }
