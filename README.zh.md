@@ -16,7 +16,7 @@ dsh plugin add dsh-sudo-approve
 
 这条命令把包装进 DSH 的 profile（默认 `web`），装完重启 Host。重启后 `~/.dsh/logs/dsh-sudo-approve.log` 里会出现一行 `loaded`（带 `build` 与 `dialog` 字段），看到它才算真的加载上了。
 
-环境要求：Node ≥ 22.14，DSH 版本满足 `>=0.2.1-rc.3 <0.4.0-0 || >=0.4.0-rc.2 <0.5.0-0`（覆盖 DSH 0.2.1-rc.3、0.3.x 系列，以及包含 0.4.0-rc.2 在内的 0.4.x）。浏览器输入方式在任何平台都能用；系统对话框方式需要本机图形会话，Linux 上还要有可信的 `zenity` 或 `kdialog`（Debian / Ubuntu：`apt install zenity`）。
+环境要求：Node ≥ 22.14，DSH ≥ 0.2.1-rc.3 且 < 0.5.0（已适配 0.4.0 系列）。浏览器输入方式在任何平台都能用；系统对话框方式需要本机图形会话，Linux 上还要有可信的 `zenity` 或 `kdialog`（Debian / Ubuntu：`apt install zenity`）。
 
 如果启动时找不到一个**可信**的 sudo（要求它自己和它上面的每一级目录都属于 root、且组/他人不可写），插件会保持**未启用**：不拦截任何命令，设置页不会显示那组开关，而是直接写明是哪一步没通过、该改哪一项。典型例子是 `/usr/bin` 被改成了 777——那样的目录里普通用户能替换掉 sudo 本身，插件不会把密码交给它。审计日志里对应一行 `inactive`。
 
@@ -115,7 +115,7 @@ dsh plugin add dsh-sudo-approve
 - 沙箱会话内无法提权，需要把会话权限设为 `danger-full-access` 才能使用 sudo。
 - 密码在网页输入框里键入时，同源脚本在输入期间就能读到 DOM 里的明文。插件保证它不进对话、不进会话记录、不进日志，但保证不了它不进页面。`passwordDialog: native`（在本机图形会话下 `auto` 默认就走这条）把密码搬到宿主系统对话框，网页里根本没有它，这一条随之消失；代价是多了对图形会话与 `zenity`/`kdialog` 的依赖，而且对话框里的命令文本会经 argv 传递，同一用户的 `ps` 看得到。
 
-更完整的分析、已修与未修的问题见 [SECURITY.zh.md](./SECURITY.zh.md)。
+安全模型、边界与已知限制见 [SECURITY.zh.md](./SECURITY.zh.md)。
 
 ## 许可
 

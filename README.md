@@ -16,7 +16,7 @@ dsh plugin add dsh-sudo-approve
 
 This command installs the plugin into DSH's profile (default `web`). Restart the Host after installation. After restarting, a line containing `loaded` (with `build` and `dialog` fields) appears in `~/.dsh/logs/dsh-sudo-approve.log`; only when you see it is the plugin really loaded.
 
-Environment requirements: Node ≥ 22.14, and a DSH version matching `>=0.2.1-rc.3 <0.4.0-0 || >=0.4.0-rc.2 <0.5.0-0` (covers DSH 0.2.1-rc.3, the 0.3.x series, and 0.4.x including 0.4.0-rc.2). Entering the password in the browser works on any platform; the system dialog mode requires a local graphical session, and on Linux also a trusted `zenity` or `kdialog` (Debian / Ubuntu: `apt install zenity`).
+Environment requirements: Node ≥ 22.14, and DSH ≥ 0.2.1-rc.3 and < 0.5.0 (adapted for the 0.4.0 series). Entering the password in the browser works on any platform; the system dialog mode requires a local graphical session, and on Linux also a trusted `zenity` or `kdialog` (Debian / Ubuntu: `apt install zenity`).
 
 If at startup no **trusted** sudo can be found (requiring that it and every directory above it belong to root and are not writable by group or others), the plugin remains **inactive**: it intercepts no commands, the settings page does not show that set of switches, and instead it directly states which step failed and which item to change. A typical example is `/usr/bin` changed to 777: in such a directory an ordinary user can replace sudo itself, and the plugin will not give it the password. The audit log has a corresponding `inactive` line.
 
@@ -115,7 +115,7 @@ This is a prompt gate that lets you see and nod to every privilege escalation, *
 - Privilege escalation is not available inside sandboxed sessions; the session permission must be set to `danger-full-access` to use sudo.
 - When the password is typed into the web input box, same-origin scripts can read the plaintext in the DOM during entry. The plugin guarantees it does not enter the conversation, session records, or logs, but cannot guarantee it does not enter the page. `passwordDialog: native` (which `auto` defaults to in a local graphical session) moves the password into the host system dialog, where it is not present in the web page at all, and this issue disappears; the cost is an additional dependency on a graphical session and `zenity`/`kdialog`, and the command text in the dialog is passed via argv, visible to `ps` from the same user.
 
-For a more complete analysis and fixed and unfixed issues, see [SECURITY.md](./SECURITY.md).
+See [SECURITY.md](./SECURITY.md) for the security model, boundaries, and known limitations.
 
 ## License
 
