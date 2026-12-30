@@ -12,6 +12,12 @@ import { fileURLToPath } from 'node:url'
 import { fakeSubagents } from './fake-subagents.mjs'
 const root = fileURLToPath(new URL('..', import.meta.url))
 
+// Host strings follow the locale preference, the page report, and finally the
+// process locale; pin that fallback so assertions do not depend on the runner.
+process.env.LANG = 'en_US.UTF-8'
+delete process.env.LC_ALL
+delete process.env.LC_MESSAGES
+
 // A real password prompt is a property of this machine, not of the code: on a
 // passwordless runner the checks that need a *wrong* password cannot fail, and
 // the trusted-path check needs a real zenity to point at.

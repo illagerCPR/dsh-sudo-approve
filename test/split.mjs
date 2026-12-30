@@ -9,6 +9,12 @@ import { fakeSubagents } from './fake-subagents.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 
+// Host strings follow the locale preference, the page report, and finally the
+// process locale; pin that fallback so prompt assertions stay deterministic.
+process.env.LANG = 'en_US.UTF-8'
+delete process.env.LC_ALL
+delete process.env.LC_MESSAGES
+
 const home = mkdtempSync(join(tmpdir(), 'dsa-split-home-'))
 process.env.DSH_HOME = home
 process.env.XDG_RUNTIME_DIR = mkdtempSync(join(tmpdir(), 'dsa-split-run-'))
