@@ -1,6 +1,6 @@
 // Inactive-host harness — a Host whose sudo cannot be trusted must still answer
 // the settings page, and must answer nothing else. Before 1.0.3 it said nothing
-// at all: the page drew a normal form ("启用拦截 ✓") over a gate that never
+// at all: the page drew a normal form ("Intercept sudo ✓") over a gate that never
 // loaded, and the only trace was one audit line nobody reads.
 //
 // Both halves are covered here: the diagnosis that names the failed check, and

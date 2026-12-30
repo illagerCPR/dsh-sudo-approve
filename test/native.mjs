@@ -12,6 +12,12 @@ import { fileURLToPath } from 'node:url'
 import { fakeSubagents } from './fake-subagents.mjs'
 const root = fileURLToPath(new URL('..', import.meta.url))
 
+// Host strings follow the locale preference, the page report, and finally the
+// process locale; pin that fallback so assertions do not depend on the runner.
+process.env.LANG = 'en_US.UTF-8'
+delete process.env.LC_ALL
+delete process.env.LC_MESSAGES
+
 // A real password prompt is a property of this machine, not of the code: on a
 // passwordless runner the checks that need a *wrong* password cannot fail, and
 // the trusted-path check needs a real zenity to point at.
@@ -120,6 +126,7 @@ function makeCtx(options = {}) {
     if (name === 'connection') return connection
     if (name === 'systemPrompt') return systemPrompt
     if (name === 'webServer') return webServer
+    if (name === 'loader') return options.loader
     return undefined
   }
   const ctx = {
@@ -172,7 +179,7 @@ const denyReason = (verdict) => verdict?.reason ?? ''
   const preExecute = handlers.get('tools/pre-execute')
   const thirty = Array.from({ length: 30 }, (_, i) => `sudo echo ${i}`).join('\n')
   const verdict = await preExecute(callExec(thirty), () => 'dispatched')
-  check('N6 30 lines fit the page but not the dialog', verdict?.kind === 'deny' && denyReason(verdict).includes('24 行'), denyReason(verdict).slice(0, 30))
+  check('N6 30 lines fit the page but not the dialog', verdict?.kind === 'deny' && denyReason(verdict).includes('24 lines'), denyReason(verdict).slice(0, 30))
 
   // The same command in browser mode is accepted (it fits 60 lines).
   const pageCtx = makeCtx()
@@ -180,7 +187,7 @@ const denyReason = (verdict) => verdict?.reason ?? ''
   const pageVerdict = await pageCtx.handlers.get('tools/pre-execute')(callExec(thirty), () => 'dispatched')
   check(
     'N7 the page refuses it for the page, not for the dialog',
-    pageVerdict?.kind === 'deny' && denyReason(pageVerdict).includes('没有已连接的浏览器页面'),
+    pageVerdict?.kind === 'deny' && denyReason(pageVerdict).includes('no connected browser page'),
     denyReason(pageVerdict).slice(0, 18),
   )
 }
@@ -204,7 +211,7 @@ const denyReason = (verdict) => verdict?.reason ?? ''
   const codeOk = typeof request?.code === 'string' && /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/.test(request.code)
   check('N18 the pending request carries a check code', codeOk, String(request?.code))
   const dialogText = readFileSync(argsFile, 'utf8')
-  check('N19 the dialog shows the same code as the page', dialogText.includes(`核对码 ${request?.code}`), '')
+  check('N19 the dialog shows the same code as the page', dialogText.includes(`Check code ${request?.code}`), '')
   const auditLine = readFileSync(join(home, 'logs', 'dsh-sudo-approve.log'), 'utf8')
     .split('\n')
     .find((line) => line.includes('"event":"request"') && line.includes(request?.id ?? ''))
@@ -238,7 +245,7 @@ const denyReason = (verdict) => verdict?.reason ?? ''
   const autoCtx = makeCtx()
   mod.apply(autoCtx.ctx, { passwordDialog: 'auto' })
   const fallback = await autoCtx.handlers.get('tools/pre-execute')(callExec('sudo id -un'), () => 'dispatched')
-  check('N13 auto falls back to the page instead', denyReason(fallback).includes('没有已连接的浏览器页面'), denyReason(fallback).slice(0, 20))
+  check('N13 auto falls back to the page instead', denyReason(fallback).includes('no connected browser page'), denyReason(fallback).slice(0, 20))
   delete process.env.SSH_TTY
 }
 
@@ -248,11 +255,11 @@ const denyReason = (verdict) => verdict?.reason ?? ''
   const { ctx, handlers } = makeCtx()
   mod.apply(ctx, { passwordDialog: 'auto' })
   const verdict = await handlers.get('tools/pre-execute')(callExec('sudo id -un'), () => 'dispatched')
-  check('N14 cancelling the dialog denies the call', verdict?.kind === 'deny' && denyReason(verdict).includes('用户拒绝'), denyReason(verdict).slice(0, 22))
+  check('N14 cancelling the dialog denies the call', verdict?.kind === 'deny' && denyReason(verdict).includes('user refused'), denyReason(verdict).slice(0, 22))
   // The approval dialog is the first one; a refusal is followed by the reason
   // dialog, so the last argv is no longer the one that matters here.
   const argv = (invocations()[0] ?? '').split('\n')
-  check('N15 the dialog is asked with a timeout and labels', argv.some((line) => line.startsWith('--timeout=')) && argv.includes('--ok-label=允许并执行'))
+  check('N15 the dialog is asked with a timeout and labels', argv.some((line) => line.startsWith('--timeout=')) && argv.includes('--ok-label=Allow and run'))
   // zenity's --password has no text option and silently discards the command;
   // the entry dialog is the one that actually renders it.
   check(
@@ -271,7 +278,7 @@ if (passwordRequired) {
   const verdict = await handlers.get('tools/pre-execute')(callExec('sudo -k -V'), () => 'dispatched')
   const log = readFileSync(join(home, 'logs', 'dsh-sudo-approve.log'), 'utf8')
   const attempts = log.split('\n').filter((line) => line.includes('"event":"invalid-password"') && line.includes('"dialog":"native"')).length
-  check('N16 three wrong attempts end in a refusal', verdict?.kind === 'deny' && denyReason(verdict).includes('3 次'), denyReason(verdict).slice(0, 24))
+  check('N16 three wrong attempts end in a refusal', verdict?.kind === 'deny' && denyReason(verdict).includes('3 times'), denyReason(verdict).slice(0, 24))
   check('N17 each attempt is audited', attempts === 3, String(attempts))
 } else {
   console.log('SKIP  N16/N17 (passwordless sudo: a wrong password cannot be rejected)')
@@ -339,9 +346,9 @@ if (hasZenity) {
     'N37 only continuation rows carry the marker',
     folded.slice(1).every((row) => row.startsWith('↳ ')) && !folded[0].startsWith('↳ '),
   )
-  // Wide characters count double, or a CJK line would still blow the width out.
-  const cjk = foldLine('sudo ' + '汉'.repeat(100))
-  check('N38 a wide-character line folds by display width', cjk.every((row) => row.length <= 44), String(cjk[0].length))
+  // Wide characters count double, or a wide-character line would still blow the width out.
+  const wide = foldLine('sudo ' + '😀'.repeat(100))
+  check('N38 a wide-character line folds by display width', wide.length === 3, String(wide.length))
 
   unscripted('cancel')
   const { ctx, handlers } = makeCtx()
@@ -367,7 +374,7 @@ if (hasZenity) {
   const verdict = await handlers.get('tools/pre-execute')(callExec(tall), () => 'dispatched')
   check(
     'N41 a body taller than the dialog is refused',
-    verdict?.kind === 'deny' && denyReason(verdict).includes('显示行') && denyReason(verdict).includes(String(NATIVE_MAX_ROWS)),
+    verdict?.kind === 'deny' && denyReason(verdict).includes('display rows') && denyReason(verdict).includes(String(NATIVE_MAX_ROWS)),
     denyReason(verdict).slice(0, 40),
   )
   const denied = readFileSync(join(home, 'logs', 'dsh-sudo-approve.log'), 'utf8')
@@ -379,13 +386,13 @@ if (hasZenity) {
 
 // --- N22–N24: a rejection asks for a reason in a second dialog --------------
 {
-  scripted('cancel', 'text:太危险了')
+  scripted('cancel', 'text:too dangerous')
   const { ctx, handlers } = makeCtx()
   mod.apply(ctx, { passwordDialog: 'auto' })
   const verdict = await handlers.get('tools/pre-execute')(callExec('sudo id -un'), () => 'dispatched')
   check(
     'N22 a rejection carries the typed reason',
-    verdict?.kind === 'deny' && denyReason(verdict).includes('拒绝理由：太危险了'),
+    verdict?.kind === 'deny' && denyReason(verdict).includes('Rejection reason: too dangerous'),
     denyReason(verdict),
   )
   const calls = invocations()
@@ -394,8 +401,8 @@ if (hasZenity) {
   // password into a box whose contents end up in the transcript.
   check(
     'N24 the reason field is not masked and is labelled',
-    calls[1]?.includes('--title=拒绝理由') === true &&
-      calls[1]?.includes('--ok-label=提交理由') === true &&
+    calls[1]?.includes('--title=Reject reason') === true &&
+      calls[1]?.includes('--ok-label=Submit reason') === true &&
       calls[1]?.includes('--hide-text') === false &&
       calls[0]?.includes('--hide-text') === true,
     '',
@@ -410,7 +417,7 @@ if (hasZenity) {
   const verdict = await handlers.get('tools/pre-execute')(callExec('sudo id -un'), () => 'dispatched')
   check(
     'N25 skipping the reason is a plain refusal',
-    verdict?.kind === 'deny' && denyReason(verdict) === 'sudo 审批：用户拒绝执行该 sudo 命令。',
+    verdict?.kind === 'deny' && denyReason(verdict) === 'sudo approval: the user refused to run this sudo command.',
     denyReason(verdict),
   )
   check('N26 both dialogs were shown, none failed', invocations().length === 2, String(invocations().length))
@@ -425,10 +432,10 @@ if (passwordRequired) {
   const calls = invocations()
   check(
     'N27 the automatic refusal keeps its own reason',
-    verdict?.kind === 'deny' && denyReason(verdict).includes('3 次'),
+    verdict?.kind === 'deny' && denyReason(verdict).includes('3 times'),
     denyReason(verdict).slice(0, 26),
   )
-  check('N28 no reason dialog follows the automatic refusal', calls.length === 3 && !calls[2].includes('拒绝理由'), String(calls.length))
+  check('N28 no reason dialog follows the automatic refusal', calls.length === 3 && !calls[2].includes('Reject reason'), String(calls.length))
 } else {
   console.log('SKIP  N27/N28 (passwordless sudo)')
 }
@@ -439,7 +446,7 @@ if (passwordRequired) {
   const { ctx, handlers } = makeCtx()
   mod.apply(ctx, { passwordDialog: 'auto' })
   const verdict = await handlers.get('tools/pre-execute')(callExec('sudo id -un'), () => 'dispatched')
-  check('N29 the dialog timing out is not a refusal', denyReason(verdict).includes('没有收到确认'), denyReason(verdict))
+  check('N29 the dialog timing out is not a refusal', denyReason(verdict).includes('no confirmation was received'), denyReason(verdict))
   check('N30 a timeout asks nothing further', invocations().length === 1, String(invocations().length))
 }
 
@@ -449,20 +456,20 @@ if (passwordRequired) {
   const first = makeCtx()
   mod.apply(first.ctx, { passwordDialog: 'auto' })
   const folded = await first.handlers.get('tools/pre-execute')(callExec('sudo id -un'), () => 'dispatched')
-  check('N31 newlines in the reason are folded', denyReason(folded).includes('拒绝理由：line one line two'), denyReason(folded))
+  check('N31 newlines in the reason are folded', denyReason(folded).includes('Rejection reason: line one line two'), denyReason(folded))
 
   scripted('cancel', `text:${'x'.repeat(250)}`)
   const second = makeCtx()
   mod.apply(second.ctx, { passwordDialog: 'auto' })
   const capped = await second.handlers.get('tools/pre-execute')(callExec('sudo id -un'), () => 'dispatched')
   const text = denyReason(capped)
-  const reason = text.slice(text.indexOf('拒绝理由：') + '拒绝理由：'.length)
+  const reason = text.slice(text.indexOf('Rejection reason: ') + 'Rejection reason: '.length)
   check('N32 the reason is capped like the page caps it', reason.length === 201 && reason.endsWith('…'), String(reason.length))
 }
 
 // --- N33: kdialog keeps one dialog line per command line -------------------
 {
-  scripted('cancel', 'text:不放心')
+  scripted('cancel', 'text:not comfortable')
   process.env.DSA_FAKE_DIALOG_NAME = 'kdialog'
   const { ctx, handlers } = makeCtx()
   mod.apply(ctx, { passwordDialog: 'native' })
@@ -498,10 +505,69 @@ if (passwordRequired) {
   scripted('ok')
   const outcome = await dialog.ask({ analysis, code: 'ABCDEF', waitMs: 5_000, signal: undefined })
   check('N43 a locked account is refused, not re-asked', outcome.kind === 'rejected', JSON.stringify(outcome.kind))
-  check('N44 the reason names the lockout and the fix', /faillock/.test(outcome.reason ?? '') && /锁定/.test(outcome.reason ?? ''), String(outcome.reason).slice(0, 30))
+  check('N44 the reason names the lockout and the fix', /faillock/.test(outcome.reason ?? '') && /locked/.test(outcome.reason ?? ''), String(outcome.reason).slice(0, 30))
   check('N45 only one dialog was shown', invocations().length === 1, String(invocations().length))
   check('N46 the lockout is audited as such', auditLines.some((line) => line.event === 'locked-out'), JSON.stringify(auditLines.map((line) => line.event)))
   unscripted('ok')
+}
+
+// --- N47–N50: native dialog and refusal strings follow locale in settings --
+{
+  let preference = 'zh-CN'
+  const localeEntry = {
+    options: { id: 'locale', name: '@deepseek-ai/dsh-client-locale' },
+    fiber: { effectiveConfig: { preference: { get: () => preference } } },
+  }
+  const loader = { entries: () => [localeEntry] }
+
+  scripted('cancel', 'text:太危险')
+  const zhRun = makeCtx({ loader })
+  mod.apply(zhRun.ctx, { passwordDialog: 'auto' })
+  const zhVerdict = await zhRun.handlers.get('tools/pre-execute')(callExec('sudo id -un'), () => 'dispatched')
+  const zhCalls = invocations()
+  check(
+    'N47 Chinese settings locale renders the system dialog in Chinese',
+    zhCalls[0]?.includes('--title=需要 sudo 授权') &&
+      zhCalls[0]?.includes('--ok-label=允许并执行') &&
+      zhCalls[0]?.includes('--cancel-label=拒绝') &&
+      zhCalls[0]?.includes('即将以 root 执行') &&
+      zhCalls[0]?.includes('核对码'),
+    zhCalls[0]?.split('\n')[0] ?? '',
+  )
+  check(
+    'N48 Chinese reason dialog and refusal reason use Chinese strings',
+    zhCalls[1]?.includes('--title=拒绝理由') &&
+      zhCalls[1]?.includes('--ok-label=提交理由') &&
+      zhCalls[1]?.includes('--cancel-label=跳过') &&
+      denyReason(zhVerdict) === 'sudo 审批：用户拒绝执行该 sudo 命令。拒绝理由：太危险',
+    denyReason(zhVerdict),
+  )
+
+  // Same plugin instance: only Settings → General → Language changes.
+  preference = 'en'
+  scripted('cancel')
+  const enVerdict = await zhRun.handlers.get('tools/pre-execute')(callExec('sudo id -un'), () => 'dispatched')
+  const afterCalls = invocations()
+  check(
+    'N49 switching locale.preference to en switches the next dialog without reload',
+    afterCalls.length === 2 &&
+      afterCalls[0]?.includes('--title=sudo approval required') &&
+      afterCalls[0]?.includes('--ok-label=Allow and run') &&
+      denyReason(enVerdict) === 'sudo approval: the user refused to run this sudo command.',
+    denyReason(enVerdict),
+  )
+
+  preference = 'zh'
+  process.env.SSH_TTY = '/dev/pts/9'
+  const zhForced = makeCtx({ loader })
+  mod.apply(zhForced.ctx, { passwordDialog: 'native' })
+  const zhMissing = await zhForced.handlers.get('tools/pre-execute')(callExec('sudo id -un'), () => 'dispatched')
+  check(
+    'N50 Chinese nativeUnavailable lists Chinese missing-signal text',
+    denyReason(zhMissing).includes('配置要求用系统对话框接收密码') && denyReason(zhMissing).includes('宿主是通过 SSH 启动的'),
+    denyReason(zhMissing).slice(0, 40),
+  )
+  delete process.env.SSH_TTY
 }
 
 for (const dispose of disposers) {

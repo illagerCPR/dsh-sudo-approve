@@ -9,6 +9,12 @@ import { fakeSubagents } from './fake-subagents.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 
+// Host strings follow the locale preference, the page report, and finally the
+// process locale; pin that fallback so prompt assertions stay deterministic.
+process.env.LANG = 'en_US.UTF-8'
+delete process.env.LC_ALL
+delete process.env.LC_MESSAGES
+
 const home = mkdtempSync(join(tmpdir(), 'dsa-split-home-'))
 process.env.DSH_HOME = home
 process.env.XDG_RUNTIME_DIR = mkdtempSync(join(tmpdir(), 'dsa-split-run-'))
@@ -182,7 +188,7 @@ const { digestOf } = await import(`${root}/lib/analysis.js`)
   const verdict = await gate.check(exec)
   check(
     'E20 a non-local execution host is refused before any panel opens',
-    verdict?.kind === 'deny' && verdict.reason.includes('执行主机'),
+    verdict?.kind === 'deny' && verdict.reason.includes('execution host'),
     JSON.stringify(verdict),
   )
   check('E21 the refusal is audited as exec-host', auditLines.some((line) => line.event === 'denied' && line.reason === 'exec-host'))
@@ -256,7 +262,7 @@ const { digestOf } = await import(`${root}/lib/analysis.js`)
   } catch (error) {
     thrown = error.message
   }
-  check('G3 a changed command is refused', typeof thrown === 'string' && thrown.includes('不匹配'), thrown ?? 'no throw')
+  check('G3 a changed command is refused', typeof thrown === 'string' && thrown.includes('does not match'), thrown ?? 'no throw')
   check('G4 the refusal is audited', auditLines.some((line) => line.event === 'armed-mismatch'))
 
   gate.arm(exec, 'pw', digestOf('sudo id -un'))

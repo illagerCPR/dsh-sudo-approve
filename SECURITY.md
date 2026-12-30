@@ -1,83 +1,85 @@
-# 安全策略
+# Security Policy
 
-本文件说明 `dsh-sudo-approve` 的安全模型、支持范围、漏洞报告方式与已知限制。这是一道“让用户看见并确认 sudo 命令”的审批门，不是权限边界。
+English | [中文](SECURITY.zh.md)
 
-## 支持的版本
+This document describes the security model, supported versions, vulnerability reporting process, and known limitations of `dsh-sudo-approve`. It is an approval gate that lets you see and confirm sudo commands, not a permission boundary.
 
-| 版本 | 接收安全更新 |
+## Supported versions
+
+| Version | Receives security updates |
 | --- | --- |
 | 1.0.x | ✅ |
 | < 1.0.0 | ❌ |
 
-需要 DSH `>=0.2.1-rc.3 <0.5.0-0`（当前已适配 0.4.0 系列）。旧版 DSH 的兼容路径仅尽力保留，安全修复只发布在最新的 1.0.x 中。
+Requires DSH `>=0.2.1-rc.3 <0.5.0-0` (currently adapted for the 0.4.0 series). Compatibility paths for older DSH versions are kept on a best-effort basis; security fixes are released only in the latest 1.0.x.
 
-## 报告漏洞
+## Reporting a vulnerability
 
-请不要在公开 issue 中披露漏洞细节。请通过 GitHub 的私密漏洞报告提交：
+Please do not disclose vulnerability details in a public issue. Report them through GitHub's private vulnerability reporting:
 
 <https://github.com/illagerCPR/dsh-sudo-approve/security/advisories/new>
 
-报告中请尽量包含：
+Please include as much of the following as possible:
 
-- 受影响的插件版本、DSH 版本与操作系统；
-- 复现步骤或最小 PoC；
-- 影响说明（例如能否绕过审批、读取密码或扩大授权范围）；
-- 相关的 `~/.dsh/logs/dsh-sudo-approve.log` 片段（请先删除密码与敏感命令）。
+- affected plugin version, DSH version, and operating system;
+- reproduction steps or a minimal PoC;
+- impact (for example, whether the approval can be bypassed, the password read, or authorization expanded);
+- relevant excerpts from `~/.dsh/logs/dsh-sudo-approve.log` (remove passwords and sensitive commands first).
 
-收到报告后通常会在 3 个工作日内确认；修复或缓解方案会在 GitHub Security Advisory 中与报告者协调后公开。修复发布后会在 Release Notes 中致谢，除非报告者要求匿名。
+We usually acknowledge reports within 3 business days; fixes or mitigations are coordinated with the reporter and published through a GitHub Security Advisory. After a fix is released it is credited in the Release Notes unless the reporter asks to remain anonymous.
 
-## 安全模型
+## Security model
 
-### 防护范围
+### Scope
 
-在下列攻击者模型中，本插件保证：未经用户本人提供登录密码，智能体不能借助本插件完成 sudo 提权。
+Against the following attacker models, this plugin guarantees that an agent cannot use it to complete a sudo privilege escalation without the user personally providing their login password.
 
-- 被提示注入或行为异常的模型；
-- 其他会话、子智能体与后台作业；
-- 以当前系统用户身份运行的进程；
-- 能在 DSH 页面中执行脚本的第三方插件前端、浏览器扩展或同源脚本。
+- a prompt-injected or misbehaving model;
+- other sessions, subagents, and background jobs;
+- processes running as the current system user;
+- third-party plugin front ends, browser extensions, or same-origin scripts that can execute scripts in the DSH page.
 
-以下不在防护范围内：已经掌握登录密码的人、能以 root 运行的进程、其他系统用户。
+The following are out of scope: anyone who already has the login password, processes that can run as root, and other system users.
 
-### 关键前提
+### Key premise
 
-**页面与模型同权。** DSH 的 `/api` 会话凭据由 `~/.dsh/.credentials.yaml` 中的密钥签发，智能体与用户是同一系统用户，因此能读取该密钥并自行签发合法 cookie。浏览器页面不是对模型的信任边界；真正的批准凭据只有**用户输入的密码**与**用户本人在宿主屏幕上的确认**。安全开关因此只接受配置文件修改。
+**The page and the model have the same privileges.** DSH's `/api` session credential is signed by the key in `~/.dsh/.credentials.yaml`. The agent and the user are the same system user, so the agent can read that key and sign valid cookies itself. The browser page is not a trust boundary against the model; the only real approval credentials are **the password the user enters** and **the user's own confirmation on the host screen**. Security switches are therefore accepted only from configuration files.
 
-### 三条不变量
+### Three invariants
 
-1. 用户看到的命令文本 = `bash` 实际解析的命令文本（续行已折叠；不覆盖 `source`、`eval`、脚本文件等在运行期才展开的内容）；
-2. 一次批准只对那一条命令行生效，不跨会话、不跨进程外溢；
-3. 任何无法确认的情况一律拒绝（fail-closed）。
+1. The command text the user sees = the command text `bash` actually parses (line continuations are folded; this does not cover content expanded at runtime by `source`, `eval`, script files, and so on);
+2. One approval applies only to that command line and does not spill over to other sessions or processes;
+3. Anything that cannot be confirmed is refused (fail-closed).
 
-## 审批行为与边界
+## Approval behavior and boundaries
 
-- 只拦截主会话（root agent）前台 `bash` 工具调用，且命令里出现 `sudo` / `sudoedit` 词元时才进入审批。子智能体、`run_in_background`、非 `danger-full-access` 会话、以及被路由到非本机执行主机的调用会直接拒绝并说明原因。
-- 审批范围由 `toolNames`（默认仅 `bash`）与 `arguments.command` 决定。其他能执行命令的工具或 PTC `run_code` 程序不由本插件拦截；设置页的「审批覆盖的工具」会只读列出发现到的可疑通道。
-- 不显示就不批准：命令超出显示上限（网页面板 60 行、每行 400 字符；系统对话框 24 行、按显示宽度折行后 30 显示行）时直接拒绝，不提供部分显示后的放行。
-- `passwordDialog: auto` 在满足「本机图形会话、仅回环绑定、未经 SSH 启动、无远程 authority 信任、存在可信的 zenity / kdialog」时使用宿主系统对话框；此时网页只读展示排队中的命令，不能批准。条件不满足时退回网页面板。强制 `native` 而不满足条件时拒绝执行，不静默降级。
-- 密码只提交给 DSH Host 进程，不进入模型上下文、会话日志或普通日志。网页面板模式下密码会在页面 DOM 中短暂存在，同源脚本可以读取；系统对话框模式下页面里没有密码输入框。
-- 全平台的网页面板模式都可用；系统对话框模式依赖图形会话，Linux 上还需要可信的 `zenity` 或 `kdialog`。
+- Only foreground `bash` tool calls from the main session (root agent) are intercepted, and only when the command contains a `sudo` / `sudoedit` token. Subagents, `run_in_background`, sessions without `danger-full-access`, and calls routed to a non-local execution host are refused with a reason.
+- Approval coverage is determined by `toolNames` (default: `bash` only) and `arguments.command`. Other tools that can execute commands and PTC `run_code` programs are not intercepted by this plugin; the settings page lists detected suspicious channels read-only under "Approval coverage".
+- Not shown means not approved: when a command exceeds the display limits (web panel: 60 lines, 400 characters per line; system dialog: 24 lines, or 30 display rows after wrapping by display width), it is refused outright; there is no approval after partial display.
+- `passwordDialog: auto` uses the host system dialog when "local graphical session, loopback-only bind, not launched over SSH, no remote authority trust, trusted zenity / kdialog present" all hold; the web page then shows queued commands read-only and cannot approve them. When the conditions do not hold it falls back to the web panel. Forcing `native` without the conditions refuses execution instead of silently degrading.
+- The password is submitted only to the DSH Host process and never enters the model context, session log, or ordinary logs. In web panel mode the password exists briefly in the page DOM and same-origin scripts can read it; in system dialog mode there is no password input in the page.
+- Web panel mode works on every platform; system dialog mode depends on a graphical session and, on Linux, on a trusted `zenity` or `kdialog`.
 
-## 已知限制与残余风险
+## Known limitations and residual risks
 
-1. **命令文本识别可被绕过。** 命令替换、引号拼接、脚本文件、`source` / `eval` 等把 `sudo` 隐藏到运行期执行阶段的写法无法拦截。无终端时 sudo 通常无法索取密码，但若时间戳缓存仍有效，这些写法可能直接提权。
-2. **凭据在命令运行期间可读。** askpass 临时文件仅当前用户可读，被批准的命令本身可以读取它；命令结束立即删除，宿主异常退出后的残留会在下次启动时清理。
-3. **页面自述不等于证明。** 「在前台」「有手势」都由页面上报。服务端已保证批准请求不能自带手势证据，但已经能驱动页面的脚本仍可伪造这些声明。
-4. **`remember: session` 关闭了密码环节。** 一次输入密码后，本会话内的后续批准不再需要密码，只需一次页面确认。默认值为 `never`，建议保持。
-5. **sudo 时间戳缓存。** 插件在审批开始与命令结束各执行一次 `sudo -k`；但无终端的 `sudo -k` 只作废宿主自己的缓存记账，无法作废用户在交互终端中已获得的缓存。`timestamp_type=global` 环境下缓存窗口的风险更高。
-6. **同一系统用户即同权限。** 以当前用户身份运行的进程本来就能读取家目录、DSH 凭据库并修改插件配置，不在防护范围。
-7. **模型可以仿冒系统密码窗口。** 同一用户可以启动 `zenity` / `kdialog`，弹出外观几乎相同的窗口。请核对窗口中的完整命令与 6 位核对码；只问密码、不显示命令的窗口不要输入。核对码可被能读取 pending 路由的对象复制，只提高仿冒成本，不是安全边界。
-8. **PTC 程序通道不在审批内。** `run_code` 程序自身可以直接创建进程，不经过 `tools/pre-execute`，也没有审批与审计；程序内对 `tools.bash` 的调用仍受审批。设置页会单独列出这条通道。
-9. **强制 `native` 加远程部署时的提示** 可能指向远程部署开关。此时正确的做法是保持 `allowRemoteDeployment: false`，不要为了使用系统对话框而打开它。
+1. **Command-text detection can be bypassed.** Command substitution, quote splicing, script files, `source` / `eval`, and similar forms that hide `sudo` until runtime cannot be intercepted. Without a terminal sudo usually cannot ask for a password, but if a timestamp cache is still valid these forms may escalate directly.
+2. **Credentials are readable while the command runs.** The askpass temporary file is readable only by the current user, and the approved command itself can read it; it is deleted as soon as the command ends, and leftovers after an abnormal host exit are cleaned up at the next startup.
+3. **The page's self-report is not proof.** "In the foreground" and "has a gesture" are reported by the page. The server ensures an approval request cannot carry its own gesture evidence, but a script already able to drive the page can still forge those claims.
+4. **`remember: session` turns off the password step.** Once the password is entered, later approvals in that session need no password, only a page confirmation. The default is `never`, and keeping it is recommended.
+5. **sudo timestamp cache.** The plugin runs `sudo -k` at the start of approval and at the end of the command; but a tty-less `sudo -k` only invalidates the host's own cache bookkeeping and cannot invalidate a cache the user obtained in an interactive terminal. The cache window is riskier under `timestamp_type=global`.
+6. **Same system user means same privileges.** Processes running as the current user can already read the home directory, the DSH credential store, and plugin configuration; they are out of scope.
+7. **The model can imitate the system password window.** The same user can launch `zenity` / `kdialog` and pop up a nearly identical window. Verify the complete command and the 6-character check code in the window; never enter a password in a window that only asks for it without showing the command. The check code can be copied by anything able to read the pending route; it only raises the cost of impersonation and is not a security boundary.
+8. **The PTC program channel is outside approval.** A `run_code` program can create processes itself without passing through `tools/pre-execute`, with no approval or audit; calls to `tools.bash` inside the program are still approved. The settings page lists this channel separately.
+9. **The message when forcing `native` with remote deployment** may point at the remote deployment switch. The correct move is to keep `allowRemoteDeployment: false`, not to enable it just to use the system dialog.
 
-## 配置与审计
+## Configuration and audit
 
-- 配置来源：`~/.dsh/dsh-sudo-approve.json` 优先于 DSH 配置中的插件条目（`cordis.patch.yml` 的 `config`）。
-- 仅能通过配置文件修改的安全项：`enabled`、`remember`、`credential`、`allowRemoteDeployment`、`passwordDialog`、`sudoPath`、`toolNames`。设置页只能调整 `timeoutMs` 与 `presenceWindowMs`。
-- 默认值：`enabled: true`、`remember: never`、`credential: auto`、`timeoutMs: 120000`、`presenceWindowMs: 15000`、`allowRemoteDeployment: false`、`passwordDialog: auto`。
-- 审计日志：`~/.dsh/logs/dsh-sudo-approve.log`（仅本人可读写），每行一条 JSON，记录请求 / 排队 / 批准 / 拒绝 / 超时 / 执行 / 结束、会话与调用 id、6 位核对码、命令摘要（SHA-256 前 16 位）、行数与凭据交付方式；**不记录密码，也不记录完整命令行**。
-- 启动时另写入 `loaded`（build、密码输入方式、可信 sudo 与对话框路径）与 `coverage`（工具覆盖自查结果）两类记录。
+- Configuration sources: `~/.dsh/dsh-sudo-approve.json` takes precedence over the plugin entry in DSH configuration (`config` in `cordis.patch.yml`).
+- Security settings changeable only through configuration files: `enabled`, `remember`, `credential`, `allowRemoteDeployment`, `passwordDialog`, `sudoPath`, `toolNames`. The settings page can adjust only `timeoutMs` and `presenceWindowMs`.
+- Defaults: `enabled: true`, `remember: never`, `credential: auto`, `timeoutMs: 120000`, `presenceWindowMs: 15000`, `allowRemoteDeployment: false`, `passwordDialog: auto`.
+- Audit log: `~/.dsh/logs/dsh-sudo-approve.log` (readable only by the owner), one JSON object per line, recording request / queued / approved / rejected / timeout / execute / finished, session and call ids, the 6-character check code, command digest (first 16 hex characters of SHA-256), line counts, and credential delivery mode; **passwords and full command lines are never recorded**.
+- At startup it also writes `loaded` (build, password input method, trusted sudo and dialog paths) and `coverage` (tool coverage self-check results).
 
-## 安全更新
+## Security updates
 
-安全修复通过 npm 的新版本发布，并在 GitHub Releases 中注明。建议始终使用 `latest` 标签并开启依赖更新通知。
+Security fixes are published as new npm versions and noted in GitHub Releases. Always use the `latest` tag and enable dependency update notifications.

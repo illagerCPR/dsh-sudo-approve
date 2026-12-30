@@ -1,6 +1,6 @@
-# meow-memory 项目记忆库（本地数据，不入库）
+# meow-memory project memory store (local data, not committed)
 .dsh-meow/
 
-# 依赖与产物
+# Dependencies and build outputs
 node_modules/
 *.log
