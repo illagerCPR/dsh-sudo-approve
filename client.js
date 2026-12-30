@@ -302,6 +302,8 @@ window.__ModuleLoader__.load({
     let t = (key) => key
     /** Active locale tag of the web page's locale service; assigned in `apply`. */
     let activeClientLocale = () => undefined
+    /** Subscribe to client locale changes; assigned in `apply`. */
+    let subscribeClientLocale = () => () => {}
 
     /** One pending request, published as the Session's pending interaction. */
     class PendingSudo {
@@ -692,6 +694,7 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = React.useState('')
       const [failed, setFailed] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
+      const [, setLocaleRevision] = React.useState(0)
 
       const load = React.useCallback(async () => {
         try {
@@ -714,7 +717,19 @@ window.__ModuleLoader__.load({
       }, [])
 
       React.useEffect(() => {
+        const refresh = () => {
+          setLocaleRevision((value) => value + 1)
+          load().catch(() => {})
+        }
         load().catch(() => {})
+        const unsubscribe = subscribeClientLocale(refresh)
+        return () => {
+          try {
+            unsubscribe()
+          } catch {
+            // the locale service may already be disposed
+          }
+        }
       }, [load])
 
       const send = async (payload, note) => {
@@ -984,6 +999,14 @@ window.__ModuleLoader__.load({
           return typeof active === 'string' && active !== '' ? active : undefined
         } catch {
           return undefined
+        }
+      }
+      subscribeClientLocale = (listener) => {
+        try {
+          const unsubscribe = ctx.locale?.subscribe?.(listener)
+          return typeof unsubscribe === 'function' ? unsubscribe : () => {}
+        } catch {
+          return () => {}
         }
       }
 
